@@ -90,7 +90,43 @@ JSON_VALUES = st.recursive(
     ),
     max_leaves=8,
 )
-NEAR_JSONL = st.fixed_dictionaries(
+WRONG_TYPES = (
+    st.floats(allow_nan=False)
+    | st.booleans()
+    | st.none()
+    | st.text(max_size=6)
+    | st.lists(st.integers(), max_size=2)
+    | st.dictionaries(st.text(max_size=3), st.integers(), max_size=2)
+)
+VALID_JSONL = st.fixed_dictionaries(
+    {
+        "b": st.sampled_from(["b-stage-in", "b-stage-out"]),
+        "id": st.integers(),
+        "t": st.integers(),
+        "clock": st.just("host-mono"),
+    }
+)
+VALID_EDGES = st.fixed_dictionaries(
+    {"edge": st.integers(), "t": st.integers(), "clock": st.just("gt")}
+)
+
+
+@st.composite
+def one_field_broken(draw: st.DrawFn, valid: st.SearchStrategy[dict[str, Any]]) -> dict[str, Any]:
+    """A valid line with exactly one defect: a field of the wrong type, missing, or extra."""
+    value = dict(draw(valid))
+    key = draw(st.sampled_from(sorted(value)))
+    how = draw(st.sampled_from(["retype", "drop", "extra"]))
+    if how == "retype":
+        value[key] = draw(WRONG_TYPES.filter(lambda v: type(v) is not type(value[key])))
+    elif how == "drop":
+        del value[key]
+    else:
+        value[draw(st.text(min_size=1, max_size=4).filter(lambda k: k not in value))] = 0
+    return value
+
+
+FREE_JSONL = st.fixed_dictionaries(
     {
         "b": st.sampled_from(["b-stage-in", "b-stage-out", "b-sink", ""]) | JSON_VALUES,
         "id": st.integers() | JSON_VALUES,
@@ -99,7 +135,7 @@ NEAR_JSONL = st.fixed_dictionaries(
     },
     optional={"extra": JSON_VALUES},
 )
-NEAR_EDGES = st.fixed_dictionaries(
+FREE_EDGES = st.fixed_dictionaries(
     {
         "edge": st.integers() | JSON_VALUES,
         "t": st.integers() | JSON_VALUES,
@@ -107,6 +143,8 @@ NEAR_EDGES = st.fixed_dictionaries(
     },
     optional={"extra": JSON_VALUES},
 )
+NEAR_JSONL = VALID_JSONL | one_field_broken(VALID_JSONL) | FREE_JSONL
+NEAR_EDGES = VALID_EDGES | one_field_broken(VALID_EDGES) | FREE_EDGES
 RAW_LINES = st.one_of(
     st.binary(max_size=40),
     st.text(max_size=40).map(lambda t: t.encode("utf-8", "surrogatepass")),
