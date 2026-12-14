@@ -127,3 +127,24 @@ venv:
 	$(BIN)/pip install --require-hashes --no-deps -r requirements-build.txt
 	$(BIN)/pip install --require-hashes -r requirements.txt -r requirements-dev.txt
 	$(BIN)/pip install --no-build-isolation --no-deps -e .
+
+# First ledger from a fresh clone: the environment from the pins, one capture of the reference
+# stub (started and stopped through its fixture, stimulated in the window), then its ledger, under
+# $(FIRST). Every capture is tagged virtual; nothing timed here is a result.
+FIRST := hopbound-runs/first-ledger
+TIP    = $(PY) -c 'import sys; from pathlib import Path; from hopbound.fixture.runner import Fixture; \
+  f = Fixture.load(Path("profiles/stub")); r = f.run(sys.argv[1], (), Path(sys.argv[2])); \
+  print(sys.argv[1] + ": " + r.data.get("status", "?")); sys.exit(0 if r.ok else 1)'
+
+$(BIN)/hopbound:
+	$(MAKE) venv
+
+first-ledger: $(BIN)/hopbound
+	rm -rf $(FIRST)
+	$(TIP) reset $(FIRST)/target
+	$(TIP) start $(FIRST)/target
+	@$(BIN)/hopbound capture profiles/stub --for 5 --out $(FIRST)/bundle \
+	  --run-dir $(FIRST)/target --stimulate; status=$$?; \
+	  $(TIP) stop $(FIRST)/target || status=1; exit $$status
+	$(BIN)/hopbound stat $(FIRST)/bundle
+	$(BIN)/hopbound ledger $(FIRST)/bundle
