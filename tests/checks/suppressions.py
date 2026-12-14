@@ -40,7 +40,7 @@ SUPPRESSION = re.compile(
     )
 )
 PLACEHOLDER = re.compile(
-    r"\b(" + "TO" + "DO" + "|" + "FIX" + "ME" + "|" + "NotImplemented" + "Error)\b"
+    r"\b(" + "TO" + "DO" + "|" + "FIX" + "ME" + "|" + "NotImplemented" + r"Error)\b"
 )
 DEV_ID = re.compile(r"\bDEV-\d{3}\b")
 LEDGER_ID = re.compile(r"^\|\s*(DEV-\d{3})\s*\|", re.MULTILINE)
