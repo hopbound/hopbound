@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+"""Git pre-commit hook: run ``make check`` at the repository root; a failure refuses the commit.
+
+Enabled per clone with ``git config core.hooksPath .githooks`` (local configuration).
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+TIMEOUT_S = 1800
+
+
+def main() -> int:
+    """Run the check target; return its exit status."""
+    top = subprocess.run(  # noqa: S603 -- DEV-001
+        ["git", "rev-parse", "--show-toplevel"],  # noqa: S607 -- DEV-002
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.strip()
+    try:
+        result = subprocess.run(  # noqa: S603 -- DEV-001
+            ["make", "-C", top, "check"],  # noqa: S607 -- DEV-002
+            check=False,
+            timeout=TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"pre-commit: make check exceeded {TIMEOUT_S} s; commit refused", file=sys.stderr)
+        return 1
+    if result.returncode != 0:
+        print("pre-commit: make check failed; commit refused", file=sys.stderr)
+    return result.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

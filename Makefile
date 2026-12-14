@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+#
+# `make check` runs every B and S check of docs/CODING_STANDARD.md; W checks warn.
+# A missing checker fails the target and names the tool (NOT RUN is never a pass).
+
+VENV       ?= .venv
+BIN        := $(VENV)/bin
+PY         := $(BIN)/python
+DIFF_BASE  ?= HEAD
+PY_FILES    = $(shell git ls-files -co --exclude-standard -- '*.py' 'profiles/stub/scripts/*' '.githooks/pre-commit')
+CODE_FILES  = $(PY_FILES) Makefile pyproject.toml
+STATE_FILES = $(filter src/% targets/% profiles/%,$(PY_FILES))
+TOOLS       = ruff mypy pytest coverage diff-cover pip-audit detect-secrets
+PLUGINS     = pytest_randomly pytest_timeout hypothesis yaml jsonschema hopbound
+
+# pip-audit: filelock 4.1.0 advisories, checker-only dependency (DEVIATIONS.md DEV-004).
+# One line per ID, no wildcard; a new advisory is not listed, so the gate fails on it.
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112906  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112907  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112908  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112909  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112910  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112911  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112912  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112913  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112914  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112915  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112934  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112935  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112937  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112938  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112939  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112940  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-112941  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144333  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144334  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144335  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144336  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144338  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144339  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144340  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144342  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144352  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144353  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144381  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144382  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144383  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144384  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144385  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144386  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144387  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144388  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144389  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144391  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144392  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144393  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144394  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144395  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144403  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144404  # DEV-004
+AUDIT_IGNORE += --ignore-vuln CVE-2026-144405  # DEV-004
+
+.PHONY: check tools format lint types static-state suppressions deps audit secrets tests coverage venv first-ledger
+
+check: tools format lint types static-state suppressions deps audit secrets tests coverage
+	@echo "check: PASS"
+
+tools:
+	@status=0; \
+	for t in $(TOOLS); do [ -x "$(BIN)/$$t" ] || { echo "NOT RUN: $$t (missing from $(BIN))"; status=1; }; done; \
+	for m in $(PLUGINS); do "$(PY)" -c "import $$m" 2>/dev/null || { echo "NOT RUN: python module $$m (missing)"; status=1; }; done; \
+	[ $$status -eq 0 ] && echo "tools: PASS" || { echo "tools: FAIL"; exit 1; }
+
+format:
+	$(BIN)/ruff format --check $(PY_FILES)
+
+lint:
+	$(BIN)/ruff check $(PY_FILES)
+
+types:
+	$(BIN)/mypy $(PY_FILES)
+
+static-state:
+	$(PY) tests/checks/static_state.py . $(STATE_FILES)
+
+suppressions:
+	$(PY) tests/checks/suppressions.py . $(CODE_FILES)
+
+deps:
+	$(PY) tests/checks/deps.py .
+
+# Fresh private cache per run (mode 0700), removed afterwards (DEV-004 mitigation).
+audit:
+	@cache=$$(mktemp -d) && chmod 0700 "$$cache" && \
+	  $(BIN)/pip-audit --require-hashes --disable-pip --progress-spinner off --cache-dir "$$cache" \
+	  $(AUDIT_IGNORE) -r requirements-build.txt -r requirements.txt -r requirements-dev.txt; \
+	  status=$$?; rm -rf "$$cache"; exit $$status
+
+secrets:
+	$(PY) tests/checks/secrets.py . $(BIN)/detect-secrets
+
+# Twice: in file order, then in random order (pytest-randomly prints the seed).
+tests:
+	$(BIN)/pytest -p no:randomly -q
+	$(BIN)/coverage run -m pytest -p randomly -q
+
+# W tier: coverage of changed lines against DIFF_BASE; warns, never fails the target.
+coverage:
+	@$(BIN)/coverage xml -q -o coverage.xml && \
+	  $(BIN)/diff-cover coverage.xml --compare-branch=$(DIFF_BASE) --fail-under=100 \
+	  || echo "WARN (W tier): changed lines not fully covered (see above)"
+
+# Fresh environment from the pinned files only.
+venv:
+	python3 -m venv $(VENV)
+	$(BIN)/pip install --require-hashes --no-deps -r requirements-build.txt
+	$(BIN)/pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+	$(BIN)/pip install --no-build-isolation --no-deps -e .

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+#
+# Runs `make check` on every push and pull request, from the pinned requirement files.
+# No third-party actions: the runner's own git fetches the commit and its python3
+# (3.10 on ubuntu-22.04) builds the venv.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch the commit under test
+        run: |
+          git init -q .
+          git fetch -q --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Python version
+        run: python3 --version
+      - name: Environment from pinned files
+        run: make venv
+      - name: Check
+        run: make check

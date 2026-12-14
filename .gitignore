@@ -4,3 +4,11 @@ __pycache__/
 results/raw/
 .DS_Store
 dev/
+.venv/
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+coverage.xml

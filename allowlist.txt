@@ -1,0 +1,3 @@
+# Module-level mutable state allowlist (code profile: static-storage gate).
+# One line per object: <symbol> <file> <reason>. Checked by tests/checks/static_state.py;
+# a line that matches nothing fails the check. Empty: the core keeps no module-level mutable state.
