@@ -17,6 +17,7 @@ from hopbound.fixture.conform import conform_profile
 from hopbound.fixture.runner import Fixture
 from hopbound.instrument.decode import verify
 from hopbound.instrument.files import load
+from hopbound.method.plan import profile_sha256
 
 pytestmark = pytest.mark.live
 PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "stub"
@@ -82,6 +83,21 @@ def test_ten_second_capture(stub: Fixture, tmp_path: Path) -> None:
         assert mode.S_IMODE(path.stat().st_mode) == 0o444
     assert main(["ledger", str(bundle_dir)]) == 0
     assert load(tmp_path / "ledger.jsonl", expect="ledger").kind == "ledger"
+
+
+def test_run_the_stub_manifest(
+    stub: Fixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(PROFILE.parent.parent)  # manifest paths are relative to the tree's root
+    before = profile_sha256(PROFILE)
+    out = tmp_path / "run"
+    assert main(["run", "profiles/stub/manifest.yaml", "--out", str(out)]) == 0
+    record = load(out / "record.json", expect="record").data
+    assert record["identity"]["profile_sha256"] == before == profile_sha256(PROFILE)
+    assert record["provenance"]["tags"] == ["virtual", "self-test"]
+    assert [c["arm"] for c in record["captures"]] == ["R0", "R1"]
+    assert record["integration"] == {"level": "cooperative"}
+    assert stub_units() == []
 
 
 def test_stop_leaves_no_unit_and_is_idempotent(stub: Fixture, tmp_path: Path) -> None:

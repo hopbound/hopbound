@@ -91,7 +91,13 @@ class Fixture:
         names = (*PASSED_THROUGH, *self.spec.get("environment", ()))
         env = {name: os.environ[name] for name in names if name in os.environ}
         env.update(
-            {"PATH": BASE_PATH, "LANG": "C.UTF-8", "HOPBOUND_RUN_DIR": str(run_dir.resolve())}
+            {
+                "PATH": BASE_PATH,
+                "LANG": "C.UTF-8",
+                "HOPBOUND_RUN_DIR": str(run_dir.resolve()),
+                # a profile script must not write into its profile: that is the profile's identity
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
         )
         return env
 

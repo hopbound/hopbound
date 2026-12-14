@@ -18,6 +18,8 @@ from hopbound.instrument import stat
 from hopbound.instrument.capture import Options, Target, capture
 from hopbound.instrument.decode import write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
+from hopbound.method.plan import load_plan
+from hopbound.method.run import run
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -142,6 +144,20 @@ def _ledger(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run(args: argparse.Namespace) -> int:
+    plan = load_plan(Path(args.manifest))
+    out = fresh_dir(Path(args.out) if args.out else default_run_dir("run"))
+    record = run(plan, out)
+    for entry in record["captures"]:
+        reasons = "; ".join(entry["calibration"]["reasons"])
+        print(
+            f"{entry['arm']} r{entry['repetition']}: calibration {entry['calibration']['verdict']}"
+            + (f" ({reasons})" if reasons else "")
+        )
+    print(f"record: {out / 'record.json'} (tags: {', '.join(record['provenance']['tags'])})")
+    return 0
+
+
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     """Return the parser and the handler for each verb."""
     parser = argparse.ArgumentParser(prog="hopbound", description="Per-hop timing evidence.")
@@ -195,6 +211,11 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     )
     led.add_argument("bundle")
     handlers["ledger"] = _ledger
+
+    runner = verbs.add_parser("run", help="run every arm of a manifest and write one record")
+    runner.add_argument("manifest")
+    runner.add_argument("--out", help="run directory (created; refused if not empty)")
+    handlers["run"] = _run
 
     validate = verbs.add_parser("validate", help="validate any Hopbound file against its schema")
     validate.add_argument("file")

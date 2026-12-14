@@ -107,8 +107,10 @@ def test_minimal_environment_cwd_and_args(tmp_path: Path, monkeypatch: pytest.Mo
         "XDG_RUNTIME_DIR",
         "DBUS_SESSION_BUS_ADDRESS",
         "HOPBOUND_RUN_DIR",
+        "PYTHONDONTWRITEBYTECODE",
         "LC_CTYPE",
     }
+    assert "PYTHONDONTWRITEBYTECODE" in data["env"]  # scripts never write into their profile
     assert data["cwd"] == str(profile.resolve())
     assert data["args"] == ["a b", "$HOME"]  # no shell: nothing split or expanded
     assert data["run"] == str((tmp_path / "run").resolve())
