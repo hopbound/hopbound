@@ -1,0 +1,3 @@
+{"phase": "pre", "t_ref_send": 10, "t_other": 10, "t_ref_recv": 11}
+{"phase": "pre", "t_ref_send": 20, "t_other": 20, "t_ref_recv": 21}
+{"phase": "pre", "t_ref_send": 30, "t_other": 30, "t_ref_recv": 31}

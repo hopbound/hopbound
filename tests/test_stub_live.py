@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import stat as mode
 import subprocess
 import time
 from collections.abc import Iterator
@@ -11,8 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from hopbound.fixture.conform import conform_fixture
+from hopbound.cli import main
+from hopbound.fixture.conform import conform_profile
 from hopbound.fixture.runner import Fixture
+from hopbound.instrument.decode import verify
+from hopbound.instrument.files import load
 
 pytestmark = pytest.mark.live
 PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "stub"
@@ -38,11 +42,46 @@ def stub(tmp_path: Path) -> Iterator[Fixture]:
     fixture.run("reset", (), tmp_path / "target")
 
 
-def test_conformance_fixture_part_passes(stub: Fixture, tmp_path: Path) -> None:
-    results = conform_fixture(stub, tmp_path)
+def test_conformance_both_parts_pass(stub: Fixture, tmp_path: Path) -> None:
+    results = conform_profile(stub, tmp_path)
     failed = [(r.item, r.detail) for r in results if not r.passed]
     assert failed == []
+    assert {r.layer for r in results} == {"fixture", "instrument"}
+    assert len(results) == 12
     assert stub_units() == []
+
+
+def test_ten_second_capture(stub: Fixture, tmp_path: Path) -> None:
+    run = tmp_path / "target"
+    assert stub.run("start", (), run).ok
+    try:
+        bundle_dir = tmp_path / "bundle"
+        code = main(
+            [
+                "capture",
+                str(PROFILE),
+                "--for",
+                "10",
+                "--out",
+                str(bundle_dir),
+                "--run-dir",
+                str(run),
+            ]
+        )
+    finally:
+        assert stub.run("stop", (), run).ok
+    assert code == 0
+    bundle = load(bundle_dir / "bundle.json", expect="bundle").data
+    assert bundle["window"]["duration_s"] >= 10
+    assert set(bundle["calibration"]["probes"]) == {"p-source", "p-stage", "p-sink"}
+    assert all(p["armed"] == "armed" for p in bundle["calibration"]["probes"].values())
+    assert all(not c["silent"] for c in bundle["counts"].values())
+    assert bundle["calibration"]["floor"]["min_step_ns"] > 0
+    verify(bundle_dir, bundle)
+    for path in [bundle_dir / "bundle.json", *(bundle_dir / "raw").iterdir()]:
+        assert mode.S_IMODE(path.stat().st_mode) == 0o444
+    assert main(["ledger", str(bundle_dir)]) == 0
+    assert load(tmp_path / "ledger.jsonl", expect="ledger").kind == "ledger"
 
 
 def test_stop_leaves_no_unit_and_is_idempotent(stub: Fixture, tmp_path: Path) -> None:

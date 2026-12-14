@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Ground-truth test: the stub's probes plus two edge-timer inputs on clock gt, paired to host-mono.
+schema: hopbound/probes/v0
+target: { name: hopbound-stub, version: 0.0.1 }
+reference_clock: host-mono
+domains:
+  - { id: host, kind: host-process, clock: host-mono, binding: exec }
+  - { id: timer, kind: edge-timer, clock: gt, binding: replay }
+probes:
+  - { id: p-source, domain: host, source: jsonl, args: { file: gt-source.jsonl } }
+  - { id: p-stage, domain: host, source: jsonl, args: { file: gt-stage.jsonl } }
+  - { id: p-sink, domain: host, source: jsonl, args: { file: gt-sink.jsonl } }
+  - { id: p-in, domain: timer, source: edges, args: { file: edges-stub-in.jsonl } }
+  - { id: p-out, domain: timer, source: edges, args: { file: edges-stub-out.jsonl } }
+  - { id: p-gt-pairs, domain: timer, source: pairs, args: { file: pairs-gt.jsonl } }

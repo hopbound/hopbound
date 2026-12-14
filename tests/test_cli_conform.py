@@ -41,7 +41,8 @@ def test_failing_items_are_written_one_file_each(
     assert main(["conform", str(profile), "--out", str(out)]) == 1
     written = sorted(p.name for p in (out / "conformance").iterdir())
     assert "fixture-verbs-exist.json" in written
-    assert len(written) == 8
+    assert "instrument-decode-twice-identical.json" in written
+    assert len(written) == 12  # 9 fixture items, 3 instrument items
     assert "conform" in capsys.readouterr().out
 
 

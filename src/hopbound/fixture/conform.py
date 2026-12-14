@@ -1,23 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
-"""Conformance check, fixture part: the profile's TIP verbs behave as the protocol requires.
+"""Conformance check: the profile's TIP verbs behave as the protocol requires, and one capture
+of the target decodes as the instrument requires.
 
-Items: ``describe`` validates; every declared verb exists and returns JSON with a status;
+Fixture items: ``describe`` validates; every declared verb exists and returns JSON with a status;
 ``start``/``status``/``stop`` are idempotent (twice each); ``inject``/``revert`` and
 ``apply``/``revert`` round-trip, judged on the target state ``status`` reads back before, during
-and after; every declared load level runs; ``collect`` checksums match the files.
+and after; every declared load level runs; ``collect`` checksums match the bundle's ``raw``;
+after ``stimulate``, every boundary with ``observed: true`` has events.
+
+Instrument items, on one capture (the target started, ``stimulate`` inside the window, ``stop``
+right after it, so the copied files are final): every probe produces events or is declared
+unobserved; the checksums verify; decoding twice gives byte-identical output.
 """
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
-from hopbound.instrument.files import HopboundFileError, check, dump_json
+from hopbound.instrument import conformance
+from hopbound.instrument.capture import Options, Target, capture
+from hopbound.instrument.files import HopboundFileError, check, dump_json, load
+
+CONFORM_WINDOW_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,8 @@ class Session:
     fixture: Fixture
     run_dir: Path
     calls: list[dict[str, Any]] = field(default_factory=list)
+    bundle: Path | None = None
+    capture_error: str | None = None
 
     def act(self, verb: str, *args: str) -> ActionResult:
         """Run one action; record it; raise FixtureError when it cannot run."""
@@ -161,30 +172,82 @@ def _apply_revert(session: Session) -> tuple[bool, dict[str, Any]]:
 def _loads(session: Session) -> tuple[bool, dict[str, Any]]:
     runs = []
     session.act("start")
-    for load in session.fixture.spec.get("loads", []):
-        for level in [*load["levels"], "idle"]:
+    for aggressor in session.fixture.spec.get("loads", []):
+        for level in [*aggressor["levels"], "idle"]:
             runs.append(
                 {
-                    "load": load["id"],
+                    "load": aggressor["id"],
                     "level": level,
-                    "ok": session.act("load", load["id"], level).ok,
+                    "ok": session.act("load", aggressor["id"], level).ok,
                 }
             )
     session.act("stop")
     return bool(runs) and all(r["ok"] for r in runs), {"runs": runs}
 
 
+def _record(result: ActionResult) -> list[dict[str, Any]]:
+    return [{"verb": result.verb, "args": list(result.args), "status": str(result.data["status"])}]
+
+
+def _bundle(session: Session) -> Path:
+    """Capture once: start, window with ``stimulate`` inside, ``stop`` right after the window."""
+    if session.bundle is not None:
+        return session.bundle
+    if session.capture_error is not None:
+        raise FixtureError(session.capture_error)
+    profile = session.fixture.profile_dir
+    out = session.run_dir.parent / "bundle"
+    try:
+        probes = load(profile / "probes.yaml", expect="probes").data
+        chain = load(profile / "chain.yaml", expect="chain").data
+        session.act("reset")
+        session.act("start")
+        stimulate = session.fixture.offers("stimulate")
+        options = Options(
+            during=lambda: _record(session.act("stimulate")) if stimulate else [],
+            after=lambda: _record(session.act("stop")),
+        )
+        capture(Target(probes, chain, session.run_dir), CONFORM_WINDOW_S, out, options)
+    except (HopboundFileError, FixtureError) as exc:
+        session.capture_error = f"capture for conformance failed: {exc}"
+        raise FixtureError(session.capture_error) from exc
+    finally:
+        session.act("stop")
+    session.bundle = out
+    return out
+
+
 def _collect(session: Session) -> tuple[bool, dict[str, Any]]:
-    session.act("start")
-    session.act("stimulate")
-    session.act("stop")
+    bundle = _bundle(session)
     files = session.act("collect").data.get("files", [])
-    mismatches = [
-        f["path"]
-        for f in files
-        if hashlib.sha256((session.run_dir / f["path"]).read_bytes()).hexdigest() != f["sha256"]
-    ]
-    return bool(files) and not mismatches, {"files": files, "mismatches": mismatches}
+    probes = load(session.fixture.profile_dir / "probes.yaml", expect="probes").data["probes"]
+    by_file = {p.get("args", {}).get("file"): p["id"] for p in probes}
+    compared = []
+    for entry in files:
+        probe = by_file.get(entry["path"])
+        recorded = conformance.raw_checksum(bundle, probe) if probe else None
+        compared.append(
+            {
+                **entry,
+                "probe": probe,
+                "bundle_sha256": recorded,
+                "match": recorded == entry["sha256"],
+            }
+        )
+    uncollected = sorted(set(by_file.values()) - {c["probe"] for c in compared})
+    passed = bool(compared) and all(c["match"] for c in compared) and not uncollected
+    return passed, {"files": compared, "probes_not_collected": uncollected}
+
+
+def _stimulated(session: Session) -> tuple[bool, dict[str, Any]]:
+    return conformance.observed_boundaries_have_events(_bundle(session))
+
+
+def _instrument(check_bundle: Callable[[Path], tuple[bool, dict[str, Any]]]) -> Check:
+    def item(session: Session) -> tuple[bool, dict[str, Any]]:
+        return check_bundle(_bundle(session))
+
+    return item
 
 
 def _all_json(session: Session) -> tuple[bool, dict[str, Any]]:
@@ -205,9 +268,15 @@ FIXTURE_ITEMS: tuple[tuple[str, Check], ...] = (
     ("inject-revert-round-trip", _inject_revert),
     ("apply-revert-round-trip", _apply_revert),
     ("loads-run", _loads),
-    ("collect-checksums", _collect),
-    ("every-verb-returns-json-status", _all_json),
+    ("collect-checksums-match-bundle", _collect),
+    ("stimulate-observed-boundaries-have-events", _stimulated),
 )
+INSTRUMENT_ITEMS: tuple[tuple[str, Check], ...] = (
+    ("probes-produce-events", _instrument(conformance.probes_produce_events)),
+    ("checksums-verify", _instrument(conformance.checksums_verify)),
+    ("decode-twice-identical", _instrument(conformance.decode_twice_identical)),
+)
+LAST_ITEMS: tuple[tuple[str, Check], ...] = (("every-verb-returns-json-status", _all_json),)
 
 
 def run_items(
@@ -218,17 +287,21 @@ def run_items(
     for name, item in items:
         try:
             passed, detail = item(session)
-        except FixtureError as exc:
+        except (FixtureError, HopboundFileError) as exc:
             passed, detail = False, {"error": str(exc)}
         results.append(ItemResult(layer, name, passed, detail))
     return results
 
 
-def conform_fixture(fixture: Fixture, run_dir: Path) -> list[ItemResult]:
-    """Run the fixture part; always leave the target stopped and reset."""
+def conform_profile(fixture: Fixture, run_dir: Path) -> list[ItemResult]:
+    """Run both parts; always leave the target stopped and reset."""
     session = Session(fixture, run_dir / "target")
     try:
-        return run_items(session, FIXTURE_ITEMS, "fixture")
+        return [
+            *run_items(session, FIXTURE_ITEMS, "fixture"),
+            *run_items(session, INSTRUMENT_ITEMS, "instrument"),
+            *run_items(session, LAST_ITEMS, "fixture"),
+        ]
     finally:
         for verb in ("stop", "reset"):
             if fixture.offers(verb):

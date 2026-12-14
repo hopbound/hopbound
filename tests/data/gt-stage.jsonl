@@ -1,0 +1,6 @@
+{"b": "b-stage-in", "id": 1, "t": 1010400, "clock": "host-mono"}
+{"b": "b-stage-out", "id": 1, "t": 1011400, "clock": "host-mono"}
+{"b": "b-stage-in", "id": 2, "t": 1020420, "clock": "host-mono"}
+{"b": "b-stage-out", "id": 2, "t": 1021500, "clock": "host-mono"}
+{"b": "b-stage-in", "id": 3, "t": 1030310, "clock": "host-mono"}
+{"b": "b-stage-out", "id": 3, "t": 1031320, "clock": "host-mono"}

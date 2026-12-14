@@ -1,0 +1,6 @@
+{"phase": "pre", "t_ref_send": 999999, "t_other": 0, "t_ref_recv": 1000001}
+{"phase": "pre", "t_ref_send": 1000999, "t_other": 1000, "t_ref_recv": 1001001}
+{"phase": "pre", "t_ref_send": 1001999, "t_other": 2000, "t_ref_recv": 1002001}
+{"phase": "post", "t_ref_send": 1099999, "t_other": 100000, "t_ref_recv": 1100001}
+{"phase": "post", "t_ref_send": 1100999, "t_other": 101000, "t_ref_recv": 1101001}
+{"phase": "post", "t_ref_send": 1101999, "t_other": 102000, "t_ref_recv": 1102001}

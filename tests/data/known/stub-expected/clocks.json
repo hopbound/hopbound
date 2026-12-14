@@ -1,0 +1,1 @@
+{"entries":[{"drift_ppm":0.0,"error_ns":0.0,"method":"identity","n":0,"offset_ns":0.0,"pair":["host-mono","host-mono"],"window":null}],"reference":"host-mono","schema":"hopbound/clocks/v0"}

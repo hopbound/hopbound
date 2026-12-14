@@ -42,7 +42,7 @@ select = ["E", "F", "W", "B", "S", "UP", "SIM", "PL"]
 [tool.mypy]
 python_version = "3.10"
 strict = true
-mypy_path = "src:targets/stub:profiles/stub/scripts"
+mypy_path = "src:targets/stub:profiles/stub/scripts:tests"
 explicit_package_bases = true
 
 

@@ -5,13 +5,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-from hopbound.fixture.conform import conform_fixture, write_results
-from hopbound.fixture.runner import Fixture, FixtureError
+from hopbound.fixture.conform import conform_profile, write_results
+from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
+from hopbound.instrument import stat
+from hopbound.instrument.capture import Options, Target, capture
+from hopbound.instrument.decode import write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
 
 Handler = Callable[[argparse.Namespace], int]
@@ -40,7 +45,7 @@ def _conform(args: argparse.Namespace) -> int:
     profile = Path(args.profile)
     out = fresh_dir(Path(args.out) if args.out else default_run_dir("conform"))
     fixture = Fixture.load(profile)
-    results = conform_fixture(fixture, out) if fixture else []
+    results = conform_profile(fixture, out) if fixture else []
     write_results(results, out / "conformance")
     for result in results:
         print(f"{result.layer:10} {result.item:34} {'PASS' if result.passed else 'FAIL'}")
@@ -49,11 +54,147 @@ def _conform(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _list(args: argparse.Namespace) -> int:
+    probes = load(Path(args.profile) / "probes.yaml", expect="probes").data
+    print(f"reference clock: {probes['reference_clock']}")
+    for domain in probes["domains"]:
+        print(
+            f"domain {domain['id']}: kind {domain['kind']}, clock {domain['clock']}, "
+            f"binding {domain['binding']}"
+        )
+    for probe in probes["probes"]:
+        extra = " (declared unobserved)" if probe.get("unobserved") else ""
+        print(
+            f"probe {probe['id']}: domain {probe['domain']}, source {probe['source']}, "
+            f"args {probe.get('args', {})}{extra}"
+        )
+    return 0
+
+
+def _actions(result: ActionResult) -> list[dict[str, Any]]:
+    if not result.ok:
+        raise FixtureError(f"{result.verb} {' '.join(result.args)}: {result.data}")
+    return [{"verb": result.verb, "args": list(result.args), "status": str(result.data["status"])}]
+
+
+def _capture(args: argparse.Namespace) -> int:
+    profile = Path(args.profile)
+    probes = load(profile / "probes.yaml", expect="probes").data
+    chain_path = profile / "chain.yaml"
+    chain = load(chain_path, expect="chain").data if chain_path.exists() else None
+    env_dir = os.environ.get("HOPBOUND_RUN_DIR")
+    run_dir = Path(args.run_dir) if args.run_dir else (Path(env_dir) if env_dir else None)
+    loads: list[tuple[str, str]] = []
+    for spec in args.load:
+        aggressor, sep, level = spec.partition(":")
+        if not (aggressor and sep and level):
+            raise HopboundFileError(f"--load takes <aggressor>:<level>, got '{spec}'")
+        loads.append((aggressor, level))
+    fixture = Fixture.load(profile) if (args.stimulate or loads) else None
+    if (args.stimulate or loads) and (fixture is None or run_dir is None):
+        raise HopboundFileError(
+            "--stimulate and --load need the profile's fixture and a run directory"
+        )
+
+    def during() -> list[dict[str, Any]]:
+        done: list[dict[str, Any]] = []
+        if fixture is None or run_dir is None:
+            return done
+        for aggressor, level in loads:
+            done += _actions(fixture.run("load", (aggressor, level), run_dir))
+        if args.stimulate:
+            done += _actions(fixture.run("stimulate", (), run_dir))
+        return done
+
+    def after() -> list[dict[str, Any]]:
+        done: list[dict[str, Any]] = []
+        if fixture is None or run_dir is None:
+            return done
+        for aggressor, _ in loads:
+            done += _actions(fixture.run("load", (aggressor, "idle"), run_dir))
+        return done
+
+    out = Path(args.out)
+    bundle = capture(Target(probes, chain, run_dir), args.window, out, Options(during, after))
+    calibration = bundle["calibration"]
+    print(
+        f"calibration: {calibration['verdict']}"
+        + "".join(f"\n  {r}" for r in calibration["reasons"])
+    )
+    for probe_id, counts in bundle["counts"].items():
+        print(
+            f"{probe_id}: events {counts['events']}, lost {counts['lost']}, "
+            f"silent {counts['silent']}"
+        )
+    print(f"bundle: {out}")
+    return 0
+
+
+def _stat(args: argparse.Namespace) -> int:
+    for line in stat.lines(stat.summary(Path(args.bundle))):
+        print(line)
+    return 0
+
+
+def _ledger(args: argparse.Namespace) -> int:
+    outputs = write_outputs(Path(args.bundle))
+    print(f"ledger: {outputs.ledger}\nevents: {outputs.events}\nclocks: {outputs.clocks}")
+    return 0
+
+
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     """Return the parser and the handler for each verb."""
     parser = argparse.ArgumentParser(prog="hopbound", description="Per-hop timing evidence.")
     verbs = parser.add_subparsers(dest="verb", required=True)
     handlers: dict[str, Handler] = {}
+
+    listing = verbs.add_parser(
+        "list", help="print the domains, clocks, bindings and probes of a profile"
+    )
+    listing.add_argument("profile")
+    handlers["list"] = _list
+
+    cap = verbs.add_parser(
+        "capture",
+        help="capture one window into a read-only bundle, inside the calibration bracket",
+    )
+    cap.add_argument("profile")
+    cap.add_argument(
+        "--for", dest="window", type=float, required=True, metavar="SECONDS", help="window length"
+    )
+    cap.add_argument(
+        "--out", required=True, help="bundle directory (created; refused if not empty)"
+    )
+    cap.add_argument(
+        "--run-dir",
+        help="the target's run directory (default: $HOPBOUND_RUN_DIR); "
+        "relative probe files resolve here",
+    )
+    cap.add_argument(
+        "--stimulate", action="store_true", help="run the fixture's stimulate inside the window"
+    )
+    cap.add_argument(
+        "--load",
+        action="append",
+        default=[],
+        metavar="AGGRESSOR:LEVEL",
+        help="fixture load inside the window",
+    )
+    handlers["capture"] = _capture
+
+    st = verbs.add_parser(
+        "stat",
+        help="verdict, per-probe counts, per-hop count/min/median/max",
+        epilog=stat.LOST_RULE,
+    )
+    st.add_argument("bundle")
+    handlers["stat"] = _stat
+
+    led = verbs.add_parser(
+        "ledger", help="write ledger.jsonl, events.jsonl and clocks.json beside a bundle"
+    )
+    led.add_argument("bundle")
+    handlers["ledger"] = _ledger
 
     validate = verbs.add_parser("validate", help="validate any Hopbound file against its schema")
     validate.add_argument("file")

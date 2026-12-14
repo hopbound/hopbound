@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Known answer: two branches sharing b0 -> b1, end-to-end from b-in to b-out, one clock.
+schema: hopbound/chain/v0
+path: { id: ledger-exact }
+boundaries:
+  - { id: b-in, probe: p, observed: true }
+  - { id: b0, probe: p, observed: true }
+  - { id: b1, probe: p, observed: true }
+  - { id: b2, probe: p, observed: true }
+  - { id: b3, probe: p, observed: true }
+  - { id: b-out, probe: p, observed: true }
+hops:
+  - { from: b0, to: b1, branch: main, visibility: boundary }
+  - { from: b1, to: b2, branch: main, visibility: boundary }
+  - { from: b1, to: b3, branch: alt, visibility: boundary }
+end_to_end: { from: b-in, to: b-out }
+correlation: { strategy: in-band, field: id }
