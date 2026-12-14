@@ -61,7 +61,7 @@ AUDIT_IGNORE += --ignore-vuln CVE-2026-144403  # DEV-004
 AUDIT_IGNORE += --ignore-vuln CVE-2026-144404  # DEV-004
 AUDIT_IGNORE += --ignore-vuln CVE-2026-144405  # DEV-004
 
-.PHONY: check tools format lint types static-state suppressions deps audit secrets tests coverage venv first-ledger
+.PHONY: check tools format lint types static-state suppressions deps audit secrets tests coverage venv live first-ledger
 
 check: tools format lint types static-state suppressions deps audit secrets tests coverage
 	@echo "check: PASS"
@@ -78,8 +78,11 @@ format:
 lint:
 	$(BIN)/ruff check $(PY_FILES)
 
+# Extensionless scripts each count as module __main__ for mypy, so each is checked on its own.
 types:
-	$(BIN)/mypy $(PY_FILES)
+	$(BIN)/mypy $(filter %.py,$(PY_FILES))
+	@for f in $(filter-out %.py,$(PY_FILES)); do $(BIN)/mypy --no-error-summary "$$f" || exit 1; done; \
+	  echo "mypy: scripts checked: $(words $(filter-out %.py,$(PY_FILES)))"
 
 static-state:
 	$(PY) tests/checks/static_state.py . $(STATE_FILES)
@@ -103,9 +106,14 @@ secrets:
 # Twice: in file order, then in random order. pytest-randomly prints the seed;
 # `make tests RANDOM_SEED=<n>` repeats an order.
 RANDOM_SEED ?=
+# Live tests drive the reference stub through systemd user scopes; they need a user session,
+# which CI runners lack, so they run in `make live`, not in `make check`.
 tests:
-	$(BIN)/pytest -p no:randomly -q
-	$(BIN)/coverage run -m pytest -p randomly $(if $(RANDOM_SEED),--randomly-seed=$(RANDOM_SEED))
+	$(BIN)/pytest -p no:randomly -q -m "not live"
+	$(BIN)/coverage run -m pytest -p randomly -m "not live" $(if $(RANDOM_SEED),--randomly-seed=$(RANDOM_SEED))
+
+live:
+	$(BIN)/pytest -p no:randomly -m live -v
 
 # W tier: coverage of changed lines against DIFF_BASE; warns, never fails the target.
 coverage:

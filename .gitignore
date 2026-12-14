@@ -12,3 +12,4 @@ dev/
 .hypothesis/
 .coverage
 coverage.xml
+hopbound-runs/

@@ -42,7 +42,7 @@ select = ["E", "F", "W", "B", "S", "UP", "SIM", "PL"]
 [tool.mypy]
 python_version = "3.10"
 strict = true
-mypy_path = "src"
+mypy_path = "src:targets/stub:profiles/stub/scripts"
 explicit_package_bases = true
 untyped_calls_exclude = ["yaml"]  # DEV-005
 
@@ -56,6 +56,7 @@ follow_untyped_imports = true  # DEV-005
 testpaths = ["tests"]
 timeout = 120
 addopts = "-p no:cacheprovider"
+markers = ["live: needs a systemd user session on this host; run with `make live`"]
 
 [tool.coverage.run]
 source = ["hopbound"]
