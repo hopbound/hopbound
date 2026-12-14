@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
-"""Git pre-commit hook: run ``make check`` at the repository root; a failure refuses the commit.
+"""Git pre-commit hook: ``make check``, then ``make live``; any failure refuses the commit.
 
+The live tests drive the reference stub through systemd user scopes. When no user systemd
+session answers, they cannot run: the hook says so and refuses the commit (never a silent pass).
 Enabled per clone with ``git config core.hooksPath .githooks`` (local configuration).
 """
 
@@ -12,10 +14,39 @@ import subprocess
 import sys
 
 TIMEOUT_S = 1800
+PROBE_TIMEOUT_S = 15
+
+
+def make(top: str, target: str) -> int:
+    """Run one make target at the repository root; return its exit status."""
+    try:
+        return subprocess.run(  # noqa: S603 -- DEV-001
+            ["make", "-C", top, target],  # noqa: S607 -- DEV-002
+            check=False,
+            timeout=TIMEOUT_S,
+        ).returncode
+    except subprocess.TimeoutExpired:
+        print(f"pre-commit: make {target} exceeded {TIMEOUT_S} s", file=sys.stderr)
+        return 1
+
+
+def user_systemd_answers() -> bool:
+    """True when ``systemctl --user is-system-running`` reports a state (any state)."""
+    try:
+        probe = subprocess.run(  # noqa: S603 -- DEV-001
+            ["systemctl", "--user", "is-system-running"],  # noqa: S607 -- DEV-002
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PROBE_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(probe.stdout.strip())
 
 
 def main() -> int:
-    """Run the check target; return its exit status."""
+    """Run the checks; return non-zero to refuse the commit."""
     top = subprocess.run(  # noqa: S603 -- DEV-001
         ["git", "rev-parse", "--show-toplevel"],  # noqa: S607 -- DEV-002
         check=True,
@@ -23,18 +54,16 @@ def main() -> int:
         text=True,
         timeout=60,
     ).stdout.strip()
-    try:
-        result = subprocess.run(  # noqa: S603 -- DEV-001
-            ["make", "-C", top, "check"],  # noqa: S607 -- DEV-002
-            check=False,
-            timeout=TIMEOUT_S,
-        )
-    except subprocess.TimeoutExpired:
-        print(f"pre-commit: make check exceeded {TIMEOUT_S} s; commit refused", file=sys.stderr)
-        return 1
-    if result.returncode != 0:
+    if make(top, "check") != 0:
         print("pre-commit: make check failed; commit refused", file=sys.stderr)
-    return result.returncode
+        return 1
+    if not user_systemd_answers():
+        print("live: NOT RUN (no user systemd session); commit refused", file=sys.stderr)
+        return 1
+    if make(top, "live") != 0:
+        print("pre-commit: make live failed; commit refused", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -10,6 +10,11 @@ Every rule here is a check that `make check` runs; none is advice. The pre-commi
 (`.githooks/pre-commit`, enabled with `git config core.hooksPath .githooks`) and the CI workflow
 (`.github/workflows/check.yml`) run the same target, so no check is configured twice.
 
+Live tests drive the reference stub through systemd user scopes. The pre-commit hook runs them
+(`make live`) after `make check`; when no user systemd session answers it prints
+`live: NOT RUN (no user systemd session)` and refuses the commit. CI runners have no user systemd
+session: the workflow prints `live: NOT RUN (no user systemd on CI runners)`.
+
 ## Components
 
 | Component | Driver | Language | Check target |
@@ -32,7 +37,7 @@ Each check entered the profile only after a planted defect made it fail once, on
 |---|---|---|---|
 | Format | `ruff format --check` | B | a misformatted function signature |
 | Static analysis, unchecked results, forbidden calls | `ruff check`, rule sets `E,F,W,B,S,UP,SIM,PL` | B | `subprocess.run(..., shell=True)` |
-| Types and invented symbols | `mypy --strict` | B | a call with a wrong argument type; an import of a non-existent module attribute |
+| Types and invented symbols | `mypy --strict`, with the typeshed stubs of the two runtime libraries | B | a call with a wrong argument type; an import of a non-existent module attribute |
 | Tests, twice, the second in random order, per-test timeout | `pytest` with `pytest-randomly` and `pytest-timeout` (120 s) | B | tests that pass only in file order; a test that sleeps past the timeout |
 | Fuzzing of external-input parsers | `hypothesis` (adapters, schema loaders) | S | proved with the first parser |
 | Module-level mutable state | `tests/checks/static_state.py` with `allowlist.txt` | B | a new module-level list; a stale allowlist line |

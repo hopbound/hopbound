@@ -89,7 +89,7 @@ def kind_of(value: object, path: Path) -> str:
     return kind
 
 
-def check(data: object, kind: str, path: Path, part: str | None = None, where: str = "") -> None:
+def check(data: Any, kind: str, path: Path, part: str | None = None, where: str = "") -> None:
     """Validate ``data`` against a kind or one of its ``$defs`` parts; raise on the first error."""
     errors = sorted(
         _validator(kind, part).iter_errors(data),

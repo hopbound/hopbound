@@ -29,3 +29,5 @@ jobs:
         run: make venv
       - name: Check
         run: make check
+      - name: Live tests
+        run: 'echo "live: NOT RUN (no user systemd on CI runners)"'
