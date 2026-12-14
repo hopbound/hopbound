@@ -100,10 +100,12 @@ audit:
 secrets:
 	$(PY) tests/checks/secrets.py . $(BIN)/detect-secrets
 
-# Twice: in file order, then in random order (pytest-randomly prints the seed).
+# Twice: in file order, then in random order. pytest-randomly prints the seed;
+# `make tests RANDOM_SEED=<n>` repeats an order.
+RANDOM_SEED ?=
 tests:
 	$(BIN)/pytest -p no:randomly -q
-	$(BIN)/coverage run -m pytest -p randomly -q
+	$(BIN)/coverage run -m pytest -p randomly $(if $(RANDOM_SEED),--randomly-seed=$(RANDOM_SEED))
 
 # W tier: coverage of changed lines against DIFF_BASE; warns, never fails the target.
 coverage:
