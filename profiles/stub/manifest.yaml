@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: one run plan for the stub. Every capture is tagged virtual; no result is published.
+schema: hopbound/manifest/v0
+target: { profile: profiles/stub, version: 0.0.1 }
+chain: profiles/stub/chain.yaml
+port: profiles/stub/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 5
+loads:
+  - { id: cpu, levels: [idle, high] }
+arms:
+  - { id: R0, load: { cpu: idle } }
+  - { id: R1, load: { cpu: high } }
+repetitions: 1
+decision:
+  noise_rule: range
+  pass: [{ contract: stub-budget, branch: main }]

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: port declaration for the stub on a host (deployment model D0).
+schema: hopbound/port/v0
+platform: { name: linux-host, description: "the reference stub as three host processes" }
+deployment: { models: [D0], placement: "one host, three processes in separate user scopes" }
+coverage:
+  - { layer: process, observed: "every boundary of the chain (source, stage, sink)" }
+clocks:
+  - { clock: host-mono, mapping: "identity (reference clock)", error: "0 ns" }
+differences: []

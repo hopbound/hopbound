@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+"""TIP verb `describe` of the reference stub's integration profile (see stub_tip.py)."""
+
+import sys
+
+from stub_tip import main
+
+sys.exit(main("describe", sys.argv[1:]))

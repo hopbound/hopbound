@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Instrument: the stub's domains, clocks and probes. Probe files are relative to the target's
+# run directory ($HOPBOUND_RUN_DIR).
+schema: hopbound/probes/v0
+target: { name: hopbound-stub, version: 0.0.1 }
+reference_clock: host-mono
+domains:
+  - { id: host, kind: host-process, clock: host-mono, binding: exec }
+probes:
+  - { id: p-source, domain: host, source: jsonl, args: { file: source.jsonl } }
+  - { id: p-stage, domain: host, source: jsonl, args: { file: stage.jsonl } }
+  - { id: p-sink, domain: host, source: jsonl, args: { file: sink.jsonl } }

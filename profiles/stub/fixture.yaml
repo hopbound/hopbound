@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Fixture: the TIP verbs this profile offers, one executable each under scripts/.
+schema: hopbound/fixture/v0
+actions:
+  describe: { script: scripts/describe }
+  start: { script: scripts/start, timeout_s: 30 }
+  stop: { script: scripts/stop, timeout_s: 30 }
+  status: { script: scripts/status }
+  reset: { script: scripts/reset, timeout_s: 30 }
+  load: { script: scripts/load, timeout_s: 30 }
+  stimulate: { script: scripts/stimulate }
+  inject: { script: scripts/inject }
+  revert: { script: scripts/revert }
+  apply: { script: scripts/apply }
+  collect: { script: scripts/collect }
+loads:
+  - { id: cpu, levels: [idle, low, high] }
+  - { id: mem, levels: [idle, low, high] }
+injections:
+  - { point: stage, kind: cpu-quota }
+controls:
+  - { id: stage-cpu-restore, description: "lift the stage scope's CPU quota" }
