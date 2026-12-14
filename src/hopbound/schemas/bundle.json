@@ -96,15 +96,82 @@
               "unaligned"
             ]
           },
-          "offset_ns": {
-            "type": "number"
+          "t_other0": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "t_ref0": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "slope": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^-?[0-9]+/[1-9][0-9]*$"
+              }
+            ]
           },
           "drift_ppm": {
-            "type": "number"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "number"
+              }
+            ]
           },
           "error_ns": {
-            "type": "number",
-            "minimum": 0
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "number",
+                "minimum": 0
+              }
+            ]
+          },
+          "resolution_ns": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "other": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "ref",
+              "other"
+            ]
           },
           "window": {
             "oneOf": [
@@ -138,9 +205,12 @@
         "required": [
           "pair",
           "method",
-          "offset_ns",
+          "t_other0",
+          "t_ref0",
+          "slope",
           "drift_ppm",
           "error_ns",
+          "resolution_ns",
           "window",
           "n"
         ]
@@ -162,6 +232,14 @@
             "type": "integer",
             "minimum": 0
           },
+          "out_of_span": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "no_pairs": {
+            "type": "integer",
+            "minimum": 0
+          },
           "silent": {
             "type": "boolean"
           }
@@ -170,6 +248,8 @@
         "required": [
           "events",
           "lost",
+          "out_of_span",
+          "no_pairs",
           "silent"
         ]
       }
@@ -291,15 +371,82 @@
                       "unaligned"
                     ]
                   },
-                  "offset_ns": {
-                    "type": "number"
+                  "t_other0": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "t_ref0": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "slope": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^-?[0-9]+/[1-9][0-9]*$"
+                      }
+                    ]
                   },
                   "drift_ppm": {
-                    "type": "number"
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
                   },
                   "error_ns": {
-                    "type": "number",
-                    "minimum": 0
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  },
+                  "resolution_ns": {
+                    "type": "object",
+                    "properties": {
+                      "ref": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "other": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "ref",
+                      "other"
+                    ]
                   },
                   "window": {
                     "oneOf": [
@@ -333,9 +480,12 @@
                 "required": [
                   "pair",
                   "method",
-                  "offset_ns",
+                  "t_other0",
+                  "t_ref0",
+                  "slope",
                   "drift_ppm",
                   "error_ns",
+                  "resolution_ns",
                   "window",
                   "n"
                 ]
@@ -359,15 +509,82 @@
                       "unaligned"
                     ]
                   },
-                  "offset_ns": {
-                    "type": "number"
+                  "t_other0": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "t_ref0": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "slope": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^-?[0-9]+/[1-9][0-9]*$"
+                      }
+                    ]
                   },
                   "drift_ppm": {
-                    "type": "number"
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
                   },
                   "error_ns": {
-                    "type": "number",
-                    "minimum": 0
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    ]
+                  },
+                  "resolution_ns": {
+                    "type": "object",
+                    "properties": {
+                      "ref": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "other": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "ref",
+                      "other"
+                    ]
                   },
                   "window": {
                     "oneOf": [
@@ -401,15 +618,28 @@
                 "required": [
                   "pair",
                   "method",
-                  "offset_ns",
+                  "t_other0",
+                  "t_ref0",
+                  "slope",
                   "drift_ppm",
                   "error_ns",
+                  "resolution_ns",
                   "window",
                   "n"
                 ]
               },
               "agree": {
                 "type": "boolean"
+              },
+              "reason": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               }
             },
             "additionalProperties": false,
@@ -417,8 +647,16 @@
               "clock",
               "pre",
               "post",
-              "agree"
+              "agree",
+              "reason"
             ]
+          }
+        },
+        "no_pairs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           }
         },
         "probes": {
@@ -441,6 +679,14 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "out_of_span": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "no_pairs": {
+                "type": "integer",
+                "minimum": 0
+              },
               "silent": {
                 "type": "boolean"
               }
@@ -450,6 +696,8 @@
               "armed",
               "events",
               "lost",
+              "out_of_span",
+              "no_pairs",
               "silent"
             ]
           }
@@ -468,13 +716,20 @@
               "items": {
                 "type": "string"
               }
+            },
+            "informative": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "additionalProperties": false,
           "required": [
             "pre",
             "post",
-            "changed"
+            "changed",
+            "informative"
           ]
         },
         "verdict": {
@@ -495,6 +750,7 @@
       "required": [
         "floor",
         "mappings",
+        "no_pairs",
         "probes",
         "environment",
         "verdict",

@@ -57,6 +57,29 @@
               "reason": {
                 "type": "string",
                 "minLength": 1
+              },
+              "match": {
+                "type": "object",
+                "properties": {
+                  "anchor": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                  },
+                  "before_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "after_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "anchor",
+                  "before_ns",
+                  "after_ns"
+                ]
               }
             },
             "additionalProperties": false,

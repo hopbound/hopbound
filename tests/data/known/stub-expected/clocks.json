@@ -1,1 +1,1 @@
-{"entries":[{"drift_ppm":0.0,"error_ns":0.0,"method":"identity","n":0,"offset_ns":0.0,"pair":["host-mono","host-mono"],"window":null}],"reference":"host-mono","schema":"hopbound/clocks/v0"}
+{"entries":[{"drift_ppm":0.0,"error_ns":0,"method":"identity","n":0,"pair":["host-mono","host-mono"],"resolution_ns":{"other":1,"ref":1},"slope":"1/1","t_other0":0,"t_ref0":0,"window":null}],"reference":"host-mono","schema":"hopbound/clocks/v0"}

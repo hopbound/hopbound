@@ -1,0 +1,4 @@
+{"b": "b-emit", "id": 1, "t": 1000, "clock": "host-mono"}
+{"b": "b-emit", "id": 2, "t": 2000, "clock": "host-mono"}
+{"b": "b-emit", "id": 2, "t": 2500, "clock": "host-mono"}
+{"b": "b-emit", "id": 3, "t": 3000, "clock": "host-mono"}

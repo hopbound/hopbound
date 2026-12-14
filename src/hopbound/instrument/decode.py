@@ -5,7 +5,13 @@
 The same function serves ``capture`` (counts), ``ledger``, ``stat`` and conformance, so a bundle
 decodes the same way everywhere. Clock-pair exchanges are probes of source ``pairs`` in the
 domain of the clock they map; their raw file (``{"phase", "t_ref_send", "t_other",
-"t_ref_recv"}`` per line) is refitted exactly on every decode.
+"t_ref_recv"}`` per line) is refitted exactly on every decode, with the reference clock's
+resolution (the floor's ``getres_ns``) and the other clock's declared ``resolution_ns``.
+
+The window: on a mapped clock an event is tested on its mapped time; one outside the span of the
+mapping's pairs is counted ``out_of_span``. On an unaligned clock the window is that clock's own
+pairing stamps: after the last pre ``t_other``, before the first post ``t_other``. A clock with no
+pairs has its events dropped and counted ``no_pairs``.
 """
 
 from __future__ import annotations
@@ -36,10 +42,13 @@ PHASES = ("pre", "post")
 
 @dataclass(frozen=True)
 class Counts:
-    """Per-probe counts for the window."""
+    """Per-probe counts for the window. ``lost`` is an upper bound: a repeat and the gap it
+    leaves can both count, and loss at the window's edges is not seen."""
 
     events: int
     lost: int
+    out_of_span: int = 0
+    no_pairs: int = 0
 
     @property
     def silent(self) -> bool:
@@ -56,6 +65,7 @@ class Decoded:
     counts: Mapping[str, Counts]
     maps: Mapping[str, ClockMap]
     calibrated: Mapping[str, Calibrated]
+    no_pairs: tuple[str, ...] = ()
 
 
 def sha256_file(path: Path) -> str:
@@ -100,43 +110,73 @@ def raw_by_probe(bundle_dir: Path, bundle: Mapping[str, Any]) -> dict[str, Path]
     return {raw["probe"]: bundle_dir / raw["path"] for raw in bundle["raw"]}
 
 
+def resolution(probes: Mapping[str, Any], clock: str) -> int:
+    """The declared resolution of a paired clock; refused when absent."""
+    declared = probes.get("clocks", {}).get(clock, {}).get("resolution_ns")
+    if declared is None:
+        raise HopboundFileError(
+            f"clock {clock}: paired, but probes declare no clocks.{clock}.resolution_ns"
+        )
+    return int(declared)
+
+
+def pair_probes(probes: Mapping[str, Any]) -> dict[str, str]:
+    """Each non-reference clock with a pairs probe -> its first pairs probe."""
+    clocks = domain_clocks(probes)
+    found: dict[str, str] = {}
+    for probe in probes["probes"]:
+        clock = clocks[probe["id"]]
+        if probe["source"] == PAIRS_SOURCE and clock != probes["reference_clock"]:
+            found.setdefault(clock, probe["id"])
+    return found
+
+
 def clock_maps(
-    bundle: Mapping[str, Any], raws: Mapping[str, Path]
+    probes: Mapping[str, Any], raws: Mapping[str, Path], res_ref: int
 ) -> tuple[dict[str, ClockMap], dict[str, Calibrated]]:
     """Identity for the reference clock; for any other clock, the outcome of its clock pairing."""
-    probes = bundle["probes"]
     reference = probes["reference_clock"]
-    clocks = domain_clocks(probes)
-    window = bundle["window"]
-    mid = (window["start_ns"] + window["end_ns"]) // 2
-    maps: dict[str, ClockMap] = {reference: identity(reference)}
+    sources = pair_probes(probes)
+    maps: dict[str, ClockMap] = {reference: identity(reference, res_ref=res_ref)}
     calibrated: dict[str, Calibrated] = {}
-    for clock in sorted(set(clocks.values()) - {reference}):
-        sources = [
-            p["id"]
-            for p in probes["probes"]
-            if p["source"] == PAIRS_SOURCE and clocks[p["id"]] == clock
-        ]
-        if not sources or sources[0] not in raws:
-            maps[clock] = unaligned(reference, clock)
+    for clock in sorted(set(domain_clocks(probes).values()) - {reference}):
+        source = sources.get(clock)
+        if source is None or source not in raws:
+            maps[clock] = unaligned(reference, clock, res_ref=res_ref)
             continue
-        phases = read_pairs(raws[sources[0]])
-        calibrated[clock] = calibrate(phases["pre"], phases["post"], reference, clock, mid)
+        phases = read_pairs(raws[source])
+        calibrated[clock] = calibrate(
+            phases["pre"],
+            phases["post"],
+            reference,
+            clock,
+            res_ref=res_ref,
+            res_other=resolution(probes, clock),
+        )
         maps[clock] = calibrated[clock].used
     return maps, calibrated
 
 
-def _in_window(event: Event, maps: Mapping[str, ClockMap], window: Mapping[str, Any]) -> bool:
-    clock_map = maps.get(event.clock)
-    if clock_map is None or not clock_map.aligned:
-        return (
-            True  # cannot be placed on the reference clock: kept, and its intervals stay unaligned
-        )
-    try:
-        t = clock_map.map(event.t)
-    except ClockError:
-        return False  # outside the span of the mapping's pairs: never mapped, never in the window
-    return bool(window["start_ns"] <= t <= window["end_ns"])
+@dataclass(frozen=True)
+class _Window:
+    start: int
+    end: int
+    maps: Mapping[str, ClockMap]
+    bounds: Mapping[str, tuple[int, int]]  # an unaligned clock's own pairing stamps
+
+    def place(self, event: Event) -> str:
+        """``in``, ``out``, ``out_of_span`` or ``no_pairs``."""
+        clock_map = self.maps.get(event.clock)
+        if clock_map is not None and clock_map.aligned:
+            try:
+                t = clock_map.map(event.t)
+            except ClockError:
+                return "out_of_span"
+            return "in" if self.start <= t <= self.end else "out"
+        bounds = self.bounds.get(event.clock)
+        if bounds is None:
+            return "no_pairs"
+        return "in" if bounds[0] < event.t < bounds[1] else "out"
 
 
 def _first_only(events: list[Event]) -> tuple[list[Event], int]:
@@ -164,7 +204,12 @@ def _gaps(events: list[Event]) -> int:
     return missing
 
 
-def decode(bundle_dir: Path, bundle: Mapping[str, Any]) -> Decoded:
+def floor_resolution(bundle: Mapping[str, Any]) -> int:
+    """The reference clock's resolution, as the floor recorded it."""
+    return int(bundle["calibration"]["floor"]["getres_ns"])
+
+
+def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = None) -> Decoded:
     """Decode a bundle whose checksums verify."""
     verify(bundle_dir, bundle)
     probes = bundle["probes"]
@@ -172,25 +217,32 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any]) -> Decoded:
     if chain is None:
         raise HopboundFileError(f"{bundle_dir}: bundle has no chain; nothing to decode")
     raws = raw_by_probe(bundle_dir, bundle)
-    maps, calibrated = clock_maps(bundle, raws)
+    res = floor_resolution(bundle) if res_ref is None else res_ref
+    maps, calibrated = clock_maps(probes, raws, res)
+    bounds = {c: cal.bounds for c, cal in calibrated.items() if cal.bounds is not None}
+    window = _Window(bundle["window"]["start_ns"], bundle["window"]["end_ns"], maps, bounds)
     in_band = chain["correlation"]["strategy"] == "in-band"
     clocks = domain_clocks(probes)
     events: list[Event] = []
     counts: dict[str, Counts] = {}
+    no_pairs: set[str] = set()
     for probe in probes["probes"]:
         if probe["source"] not in ADAPTERS or probe["id"] not in raws:
             continue
         adapter = make_adapter(probe["source"], clocks[probe["id"]])
-        window = [
-            e
-            for e in adapter.read(raws[probe["id"]], chain, probe)
-            if _in_window(e, maps, bundle["window"])
-        ]
-        kept, repeats = _first_only(window)
+        placed: dict[str, list[Event]] = {"in": [], "out": [], "out_of_span": [], "no_pairs": []}
+        for event in adapter.read(raws[probe["id"]], chain, probe):
+            placed[window.place(event)].append(event)
+        no_pairs.update(e.clock for e in placed["no_pairs"])
+        kept, repeats = _first_only(placed["in"])
         lost = adapter.lost + repeats + (_gaps(kept) if in_band else 0)
-        counts[probe["id"]] = Counts(len(kept), lost)
+        counts[probe["id"]] = Counts(
+            len(kept), lost, len(placed["out_of_span"]), len(placed["no_pairs"])
+        )
         events.extend(kept)
-    return Decoded(probes["reference_clock"], tuple(events), counts, maps, calibrated)
+    return Decoded(
+        probes["reference_clock"], tuple(events), counts, maps, calibrated, tuple(sorted(no_pairs))
+    )
 
 
 def load_bundle(bundle_dir: Path) -> dict[str, Any]:
@@ -241,6 +293,8 @@ def render(bundle_dir: Path) -> Rendered:
     }
     if "definition" in bundle["chain"]:
         ledger_header["definition"] = bundle["chain"]["definition"]
+    if ledger.correlation is not None:
+        ledger_header["time_correlation"] = ledger.correlation
     return Rendered(
         dump_json(header) + "".join(dump_json(e.as_json()) for e in decoded.events),
         dump_json(clocks),

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -73,6 +74,44 @@ def test_capture_from_the_command_line(tmp_path: Path, capsys: pytest.CaptureFix
     bundle = load(out / "bundle.json", expect="bundle").data
     assert [r["probe"] for r in bundle["raw"]] == ["p-in", "p-out"]
     assert bundle["provenance"] == {"tags": ["virtual"]}
+
+
+STIMULATE = """\
+#!/usr/bin/env python3
+import json, os, time
+run = os.environ["HOPBOUND_RUN_DIR"]
+t = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+for name, at in (("in.jsonl", t), ("out.jsonl", t + 1)):
+    with open(os.path.join(run, name), "a") as f:
+        f.write(json.dumps({"edge": 2, "t": at, "clock": "host-mono"}) + "\\n")
+print(json.dumps({"status": "ok"}))
+"""
+
+
+def test_capture_without_a_manifest_decodes_events(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # edges on host-mono: edge 1 from before the window, edge 2 written by `stimulate` inside it
+    profile, run = _edges_profile(tmp_path)
+    for name in ("in.jsonl", "out.jsonl"):
+        (run / name).write_text('{"edge": 1, "t": 1, "clock": "host-mono"}\n', encoding="utf-8")
+    (profile / "scripts").mkdir()
+    script = profile / "scripts" / "stimulate"
+    script.write_text(STIMULATE, encoding="utf-8")
+    script.chmod(0o755)
+    (profile / "fixture.yaml").write_text(
+        "schema: hopbound/fixture/v0\nactions:\n  stimulate: { script: scripts/stimulate }\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "bundle"
+    argv = ["capture", str(profile), "--for", "0.01", "--out", str(out), "--run-dir", str(run)]
+    assert main([*argv, "--stimulate"]) == 0
+    printed = capsys.readouterr().out
+    assert "p-in: events 1, lost 0, silent False" in printed
+    assert "p-out: events 1, lost 0, silent False" in printed
+    assert main(["ledger", str(out)]) == 0
+    rows = (tmp_path / "ledger.jsonl").read_text(encoding="utf-8").splitlines()[1:]
+    assert [(r["item"], r["hops"][0]["delta_ns"]) for r in map(json.loads, rows)] == [(2, 1)]
 
 
 def test_capture_takes_the_run_directory_from_the_environment(

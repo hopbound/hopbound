@@ -136,6 +136,8 @@ venv:
 HOPBOUND_RUNS_DIR ?= hopbound-runs
 export HOPBOUND_RUNS_DIR
 FIRST := $(HOPBOUND_RUNS_DIR)/first-ledger
+# Before the window: wait for every thermal zone to move < 1 degC over 5 s (at most 60 s).
+SETTLE = $(PY) -m hopbound.instrument.settle
 TIP    = $(PY) -c 'import sys; from pathlib import Path; from hopbound.fixture.runner import Fixture; \
   f = Fixture.load(Path("profiles/stub")); r = f.run(sys.argv[1], (), Path(sys.argv[2])); \
   print(sys.argv[1] + ": " + r.data.get("status", "?")); sys.exit(0 if r.ok else 1)'
@@ -147,8 +149,10 @@ first-ledger: $(BIN)/hopbound
 	rm -rf $(FIRST)
 	$(TIP) reset $(FIRST)/target
 	$(TIP) start $(FIRST)/target
-	@$(BIN)/hopbound capture profiles/stub --for 5 --out $(FIRST)/bundle \
+	@$(SETTLE) wait $(FIRST)/thermal-settle.json && \
+	  $(BIN)/hopbound capture profiles/stub --for 5 --out $(FIRST)/bundle \
 	  --run-dir $(FIRST)/target --stimulate; status=$$?; \
 	  $(TIP) stop $(FIRST)/target || status=1; exit $$status
 	$(BIN)/hopbound stat $(FIRST)/bundle
 	$(BIN)/hopbound ledger $(FIRST)/bundle
+	@$(SETTLE) note $(FIRST)/bundle

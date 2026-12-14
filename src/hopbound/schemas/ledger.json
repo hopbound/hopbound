@@ -58,6 +58,30 @@
             "verdict",
             "reasons"
           ]
+        },
+        "time_correlation": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "ambiguous": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unmatched": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "ambiguous",
+              "unmatched"
+            ]
+          }
         }
       },
       "additionalProperties": false,
@@ -123,13 +147,27 @@
           }
         },
         "sum_ns": {
-          "type": "integer"
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
         },
         "end_to_end_ns": {
           "type": "integer"
         },
         "residual_ns": {
-          "type": "integer"
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
         },
         "end_to_end": {
           "type": "object",
@@ -163,6 +201,24 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           }
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "end_to_end_error_ns": {
+          "type": "number",
+          "minimum": 0
+        },
+        "residual_error_ns": {
+          "type": "number",
+          "minimum": 0
+        },
+        "dropped_hops": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": false,

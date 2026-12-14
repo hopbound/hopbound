@@ -16,6 +16,7 @@ from hopbound.instrument.files import load
 
 DATA = Path(__file__).parent / "data"
 KNOWN = DATA / "known"
+STUB = Path(__file__).parent.parent / "profiles" / "stub"
 CREATED = "2026-01-01T00:00:00Z"
 FLOOR = {
     "clock": "host-mono",
@@ -68,6 +69,24 @@ def fake_seams(
         clock=clock or ticking_clock(1_000_000, 1),
         sleep=lambda _s: None,
     )
+
+
+@dataclass(frozen=True)
+class RecordedStub:
+    """The stub's profile with three recorded items (host-mono only) inside a known window."""
+
+    probes: Path = STUB / "probes.yaml"
+    chain: Path = STUB / "chain.yaml"
+    files: Mapping[str, Path] = field(
+        default_factory=lambda: {
+            "p-source": DATA / "gt-source.jsonl",
+            "p-stage": DATA / "gt-stage.jsonl",
+            "p-sink": DATA / "gt-sink.jsonl",
+        }
+    )
+
+
+STUB_FILES = RecordedStub()
 
 
 @dataclass

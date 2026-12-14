@@ -5,10 +5,19 @@
 Paired-event: from N >= 3 exchanges ``(t_ref_send, t_other, t_ref_recv)``, the midpoint
 ``(send + recv) / 2`` is fitted by least squares as ``mid = t_other * slope + offset``
 (``slope = 1 + drift``). The fit is exact (rational arithmetic); a mapped time is rounded once to
-the nearest ns (ties to even). ``error_ns`` = half the largest round trip + the largest absolute
-fit residual + 0.5 ns for that rounding. Inside the span of its pairs this bounds the true error
-(the true relation is linear; the difference of two lines peaks at the span's ends, where it is
-bounded by residual + half round trip). A mapping is never used outside that span.
+the nearest ns (ties to even).
+
+``error_ns`` = ceil(half the largest round trip + the largest absolute fit residual +
+``res_other`` x slope + ``res_ref``) + 0.5 ns for the rounding. It bounds the true error of a
+mapped time inside the span of the pairs, given that the relation between the clocks is linear
+over the span, that each reading lies within its clock's resolution (a clock of resolution ``r``
+reads ``floor(t / r) * r``) and that each ``t_other`` was taken between its send and receive.
+A mapping is never used outside its span.
+
+Agreement of the pre and post phases: true iff one straight line ``ref = a + b * t_other``
+(``b >= 0``) passes through every pair's interval ``[t_ref_send - r, t_ref_recv + r]``,
+``r = res_ref + res_other * b``, over both phases together. Decided exactly: eliminating ``a``
+leaves one bound on ``b`` per ordered couple of pairs.
 """
 
 from __future__ import annotations
@@ -22,6 +31,8 @@ from typing import Any
 MIN_PAIRS = 3
 HALF = Fraction(1, 2)
 PPM = 1_000_000
+TOO_FEW = "too few pairs"
+DISAGREE = "pre and post fits disagree"
 
 
 class ClockError(Exception):
@@ -50,6 +61,8 @@ class ClockMap:
     span: tuple[int, int] | None = None  # t_other range of the pairs
     ref_span: tuple[int, int] | None = None  # reference-clock range of the pairs
     n: int = 0
+    res_ref: int = 0
+    res_other: int | None = 0
 
     @property
     def aligned(self) -> bool:
@@ -73,21 +86,38 @@ class ClockMap:
         return round(self.exact(t_other))
 
     def entry(self) -> dict[str, Any]:
-        """The ``clocks.json`` entry; ``error_ns`` rounded up, never down."""
+        """The ``clocks.json`` entry: the span's centre on the other clock and its mapped
+        reference time (integers), the exact slope, and ``error_ns`` rounded up, never down.
+        An unaligned clock has no mapping: those fields are null."""
         window = (
             {"start_ns": self.ref_span[0], "end_ns": self.ref_span[1]}
             if self.ref_span is not None
             else None
         )
-        return {
+        entry: dict[str, Any] = {
             "pair": [self.ref, self.other],
             "method": self.method,
-            "offset_ns": float(self.offset),
-            "drift_ppm": float((self.slope - 1) * PPM),
-            "error_ns": ceil_float(self.error),
+            "t_other0": None,
+            "t_ref0": None,
+            "slope": None,
+            "drift_ppm": None,
+            "error_ns": None,
+            "resolution_ns": {"ref": self.res_ref, "other": self.res_other},
             "window": window,
             "n": self.n,
         }
+        if self.method == "identity":
+            entry.update(t_other0=0, t_ref0=0, slope="1/1", drift_ppm=0.0, error_ns=0)
+        elif self.method == "paired-event" and self.span is not None:
+            centre = (self.span[0] + self.span[1]) // 2
+            entry.update(
+                t_other0=centre,
+                t_ref0=self.map(centre),
+                slope=f"{self.slope.numerator}/{self.slope.denominator}",
+                drift_ppm=float((self.slope - 1) * PPM),
+                error_ns=ceil_float(self.error),
+            )
+        return entry
 
 
 def ceil_float(value: Fraction) -> float:
@@ -96,20 +126,22 @@ def ceil_float(value: Fraction) -> float:
     return approx if Fraction(approx) >= value else math.nextafter(approx, math.inf)
 
 
-def identity(ref: str, other: str | None = None) -> ClockMap:
+def identity(ref: str, other: str | None = None, *, res_ref: int = 0) -> ClockMap:
     """A clock read on the reference clock itself."""
-    return ClockMap(ref, other or ref, "identity")
+    return ClockMap(ref, other or ref, "identity", res_ref=res_ref, res_other=res_ref)
 
 
-def unaligned(ref: str, other: str) -> ClockMap:
+def unaligned(ref: str, other: str, *, res_ref: int = 0, res_other: int | None = None) -> ClockMap:
     """No mapping: intervals are reported only within that clock."""
-    return ClockMap(ref, other, "unaligned")
+    return ClockMap(ref, other, "unaligned", res_ref=res_ref, res_other=res_other)
 
 
-def fit(pairs: Sequence[Pair], ref: str, other: str) -> ClockMap:
+def fit(
+    pairs: Sequence[Pair], ref: str, other: str, *, res_ref: int = 0, res_other: int = 0
+) -> ClockMap:
     """Least-squares paired-event fit; refused with fewer than three pairs or one distinct stamp."""
     if len(pairs) < MIN_PAIRS:
-        raise ClockError(f"{other}: {len(pairs)} pairs; at least {MIN_PAIRS} needed")
+        raise ClockError(f"{other}: {TOO_FEW} ({len(pairs)}; at least {MIN_PAIRS} needed)")
     if any(p.t_ref_recv < p.t_ref_send for p in pairs):
         raise ClockError(f"{other}: a pair receives before it sends")
     xs = [Fraction(p.t_other) for p in pairs]
@@ -125,50 +157,88 @@ def fit(pairs: Sequence[Pair], ref: str, other: str) -> ClockMap:
     offset = y_mean - slope * x_mean
     residual = max(abs(y - (slope * x + offset)) for x, y in zip(xs, ys, strict=True))
     half_round_trip = Fraction(max(p.t_ref_recv - p.t_ref_send for p in pairs), 2)
+    bound = half_round_trip + residual + res_other * abs(slope) + res_ref
     return ClockMap(
         ref,
         other,
         "paired-event",
         slope,
         offset,
-        half_round_trip + residual + HALF,
+        math.ceil(bound) + HALF,
         (min(p.t_other for p in pairs), max(p.t_other for p in pairs)),
         (min(p.t_ref_send for p in pairs), max(p.t_ref_recv for p in pairs)),
         n,
+        res_ref,
+        res_other,
     )
 
 
-def agree(pre: ClockMap, post: ClockMap, at_ref: int) -> bool:
-    """Pre and post fits agree when their predictions at the window midpoint differ by at most
-    the sum of both errors. The midpoint is given on the reference clock and taken to the other
-    clock through the pre fit."""
-    if pre.slope == 0:
-        return False
-    at_other = (at_ref - pre.offset) / pre.slope
-    gap = abs(pre.slope * at_other + pre.offset - (post.slope * at_other + post.offset))
-    return gap <= pre.error + post.error
+def agree(pairs: Sequence[Pair], *, res_ref: int = 0, res_other: int = 0) -> bool:
+    """True iff one line ``ref = a + b * t_other`` with ``b >= 0`` passes through every pair's
+    interval widened by ``res_ref + res_other * b``. For a pair i giving a lower bound on ``a``
+    and a pair j giving an upper bound, ``send_i - recv_j - 2 res_ref <= b (o_i - o_j +
+    2 res_other)`` remains; the line exists iff the bounds on ``b`` overlap (exact)."""
+    low = Fraction(0)
+    high: Fraction | None = None
+    for i in pairs:
+        for j in pairs:
+            c = i.t_ref_send - j.t_ref_recv - 2 * res_ref
+            d = i.t_other - j.t_other + 2 * res_other
+            if d > 0:
+                low = max(low, Fraction(c, d))
+            elif d < 0:
+                bound = Fraction(c, d)
+                high = bound if high is None else min(high, bound)
+            elif c > 0:
+                return False
+    return high is None or low <= high
 
 
 @dataclass(frozen=True)
 class Calibrated:
-    """The clock-pairing outcome for one clock: both phase fits, agreement and the mapping used."""
+    """The clock-pairing outcome for one clock: both phase fits, agreement, the mapping used,
+    why it is unaligned, and the clock's own last pre and first post pairing stamps."""
 
     pre: ClockMap
     post: ClockMap
     agree: bool
     used: ClockMap
+    reason: str | None = None
+    bounds: tuple[int, int] | None = None
+
+
+RESOLUTIONS = frozenset({"res_ref", "res_other"})
 
 
 def calibrate(
-    pre_pairs: Sequence[Pair], post_pairs: Sequence[Pair], ref: str, other: str, mid_ref: int
+    pre_pairs: Sequence[Pair],
+    post_pairs: Sequence[Pair],
+    ref: str,
+    other: str,
+    **resolution: int,
 ) -> Calibrated:
-    """Fit each phase; when they agree use the joint fit over both phases, else ``unaligned``."""
+    """Fit each phase; when one line serves both, use the joint fit over both phases, else
+    ``unaligned`` with the reason. ``resolution``: ``res_ref`` and ``res_other`` in ns (default
+    0)."""
+    unknown = sorted(set(resolution) - RESOLUTIONS)
+    if unknown:
+        raise TypeError(f"calibrate: unknown argument(s) {', '.join(unknown)}")
+    res_ref, res_other = resolution.get("res_ref", 0), resolution.get("res_other", 0)
+    none = unaligned(ref, other, res_ref=res_ref, res_other=res_other)
+    bounds = (
+        (max(p.t_other for p in pre_pairs), min(p.t_other for p in post_pairs))
+        if pre_pairs and post_pairs
+        else None
+    )
+    if len(pre_pairs) < MIN_PAIRS or len(post_pairs) < MIN_PAIRS:
+        return Calibrated(none, none, False, none, TOO_FEW, bounds)
+    resolution = {"res_ref": res_ref, "res_other": res_other}
     try:
-        pre = fit(pre_pairs, ref, other)
-        post = fit(post_pairs, ref, other)
-    except ClockError:
-        none = unaligned(ref, other)
-        return Calibrated(none, none, False, none)
-    together = agree(pre, post, mid_ref)
-    used = fit([*pre_pairs, *post_pairs], ref, other) if together else unaligned(ref, other)
-    return Calibrated(pre, post, together, used)
+        pre = fit(pre_pairs, ref, other, **resolution)
+        post = fit(post_pairs, ref, other, **resolution)
+    except ClockError as exc:
+        return Calibrated(none, none, False, none, str(exc), bounds)
+    pairs = [*pre_pairs, *post_pairs]
+    if not agree(pairs, **resolution):
+        return Calibrated(pre, post, False, none, DISAGREE, bounds)
+    return Calibrated(pre, post, True, fit(pairs, ref, other, **resolution), None, bounds)

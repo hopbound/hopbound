@@ -74,13 +74,16 @@ def findings(path: Path, rel: str) -> list[tuple[str, str, str]]:
     return found
 
 
+UNSCANNED_PREFIX = "unscanned:"
+
+
 def read_allowlist(path: Path) -> set[tuple[str, str]]:
     """Return the (symbol, file) pairs of the allowlist; a line without a reason is refused."""
     entries: set[tuple[str, str]] = set()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         text = line.strip()
-        if not text or text.startswith("#"):
-            continue
+        if not text or text.startswith("#") or text.startswith(UNSCANNED_PREFIX):
+            continue  # exclusions from the secrets check: read by tests/checks/secrets.py
         parts = text.split(maxsplit=2)
         if len(parts) < ALLOWLIST_FIELDS:
             sys.exit(f"allowlist.txt:{number}: needs <symbol> <file> <reason>")

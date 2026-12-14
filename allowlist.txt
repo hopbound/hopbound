@@ -1,3 +1,8 @@
 # Module-level mutable state allowlist (code profile: static-storage gate).
 # One line per object: <symbol> <file> <reason>. Checked by tests/checks/static_state.py;
-# a line that matches nothing fails the check. Empty: the core keeps no module-level mutable state.
+# a line that matches nothing fails the check. None: the core keeps no module-level mutable state.
+#
+# Secrets-check exclusions: unscanned: <path pattern> <reason>. Only Hopbound output files under
+# tests/data/ whose checksum fields trip the secrets check; checked by tests/checks/secrets.py,
+# where a pattern outside tests/data/ or matching no file fails the check. Every other file is scanned.
+unscanned: tests/data/known/stub-bundle/bundle.json recorded bundle; its sha256 fields are checksums of its raw files, not keys

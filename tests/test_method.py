@@ -152,16 +152,17 @@ def test_port_missing_deployment_models_refused(tmp_path: Path) -> None:
         load_port(path)
 
 
+@pytest.mark.parametrize("field", ["platform", "deployment", "coverage", "clocks", "differences"])
 def test_run_refused_before_any_action_when_port_field_missing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str
 ) -> None:
     profile = fake_profile(tmp_path)
     (profile / "port.yaml").write_text(
-        yaml.safe_dump({k: v for k, v in PORT.items() if k != "clocks"}), encoding="utf-8"
+        yaml.safe_dump({k: v for k, v in PORT.items() if k != field}), encoding="utf-8"
     )
     code = main(["run", str(manifest(tmp_path, profile)), "--out", str(tmp_path / "out")])
     assert code == 1
-    assert "port declaration has no 'clocks'; run refused" in capsys.readouterr().err
+    assert f"port declaration has no '{field}'; run refused" in capsys.readouterr().err
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == []
 
 
@@ -304,9 +305,12 @@ def test_run_writes_a_record_with_identity_and_embedded_declarations(tmp_path: P
                         "clock": "host-mono",
                     }
                 ],
+                "status": "complete",
                 "sum_ns": 300,
                 "end_to_end_ns": 300,
+                "end_to_end_error_ns": 0,
                 "residual_ns": 0,
+                "residual_error_ns": 0,
             }
         ]
     assert {r["domain"] for r in record["raw"]} == {"timer"}

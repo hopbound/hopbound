@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
-# Ground-truth test: stub hops on host-mono; end-to-end from the two edge-timer boundaries.
+# Ground-truth test: stub hops on host-mono; end-to-end from the two edge-timer boundaries,
+# each edge matched to its item by time around the item's own emit or sink crossing.
 schema: hopbound/chain/v0
 path: { id: stub-gt }
 definition: reaction_time
 boundaries:
-  - { id: b-in, probe: p-in, observed: true }
+  - { id: b-in, probe: p-in, observed: true, match: { anchor: b-emit, before_ns: 1000, after_ns: 0 } }
   - { id: b-emit, probe: p-source, observed: true }
   - { id: b-stage-in, probe: p-stage, observed: true }
   - { id: b-stage-out, probe: p-stage, observed: true }
   - { id: b-sink, probe: p-sink, observed: true }
-  - { id: b-out, probe: p-out, observed: true }
+  - { id: b-out, probe: p-out, observed: true, match: { anchor: b-sink, before_ns: 0, after_ns: 1000 } }
 hops:
   - { id: pipe-in, from: b-emit, to: b-stage-in, branch: main, visibility: boundary }
   - { id: stage, from: b-stage-in, to: b-stage-out, branch: main, visibility: boundary }

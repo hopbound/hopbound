@@ -4,6 +4,7 @@
 schema: hopbound/probes/v0
 target: { name: hopbound-stub, version: 0.0.1 }
 reference_clock: host-mono
+clocks: { gt: { resolution_ns: 1 } }
 domains:
   - { id: host, kind: host-process, clock: host-mono, binding: exec }
   - { id: timer, kind: edge-timer, clock: gt, binding: replay }

@@ -21,9 +21,12 @@ SHA = "0" * 64
 CLOCK: dict[str, Any] = {
     "pair": ["host-mono", "gt"],
     "method": "paired-event",
-    "offset_ns": 12.5,
+    "t_other0": 1_000,
+    "t_ref0": 1_012,
+    "slope": "999997/1000000",
     "drift_ppm": -3.0,
     "error_ns": 40.5,
+    "resolution_ns": {"ref": 1, "other": 1},
     "window": {"start_ns": 1, "end_ns": 2},
     "n": 5,
 }
@@ -75,7 +78,15 @@ EXAMPLES: dict[str, tuple[dict[str, Any], str, str]] = {
             "chain": None,
             "clocks": [CLOCK],
             "environment": {},
-            "counts": {"p-source": {"events": 1, "lost": 0, "silent": False}},
+            "counts": {
+                "p-source": {
+                    "events": 1,
+                    "lost": 0,
+                    "out_of_span": 0,
+                    "no_pairs": 0,
+                    "silent": False,
+                }
+            },
             "raw": [{"path": "raw/s.jsonl", "format": "jsonl", "sha256": SHA, "probe": "p-source"}],
             "provenance": {"tags": ["virtual"]},
             "calibration": {
@@ -87,8 +98,18 @@ EXAMPLES: dict[str, tuple[dict[str, Any], str, str]] = {
                     "median_read_ns": 25,
                 },
                 "mappings": [],
-                "probes": {"p-source": {"armed": "armed", "events": 1, "lost": 0, "silent": False}},
-                "environment": {"pre": {}, "post": {}, "changed": []},
+                "no_pairs": [],
+                "probes": {
+                    "p-source": {
+                        "armed": "armed",
+                        "events": 1,
+                        "lost": 0,
+                        "out_of_span": 0,
+                        "no_pairs": 0,
+                        "silent": False,
+                    }
+                },
+                "environment": {"pre": {}, "post": {}, "changed": [], "informative": []},
                 "verdict": "ok",
                 "reasons": [],
             },

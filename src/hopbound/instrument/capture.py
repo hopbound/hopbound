@@ -31,7 +31,14 @@ from typing import Any
 
 from hopbound.instrument.adapters import ADAPTERS, ARM_CHECKS
 from hopbound.instrument.clocks import Pair, calibrate
-from hopbound.instrument.decode import PAIRS_SOURCE, decode, domain_clocks, read_pairs, sha256_file
+from hopbound.instrument.decode import (
+    PAIRS_SOURCE,
+    decode,
+    domain_clocks,
+    read_pairs,
+    resolution,
+    sha256_file,
+)
 from hopbound.instrument.files import HopboundFileError, check, dump_json
 
 FLOOR_READS = 10_000
@@ -153,18 +160,30 @@ class Observation:
     created: str | None = None
 
 
-def _changed(pre: Mapping[str, Any], post: Mapping[str, Any]) -> list[str]:
-    return sorted(k for k in set(pre) | set(post) if pre.get(k) != post.get(k))
+VERDICT_FIELDS = ("boot_id", "kernel", "governor", "smt")
+THERMAL = "thermal_milli_c"
 
 
 def _thermal_moved(pre: Mapping[str, Any], post: Mapping[str, Any]) -> list[str]:
-    before, after = pre.get("thermal_milli_c") or {}, post.get("thermal_milli_c") or {}
+    before, after = pre.get(THERMAL) or {}, post.get(THERMAL) or {}
     moved = []
     for zone in sorted(set(before) & set(after)):
         a, b = before[zone], after[zone]
         if isinstance(a, int) and isinstance(b, int) and abs(b - a) > THERMAL_LIMIT_MILLI_C:
             moved.append(zone)
     return moved
+
+
+def environment_moves(
+    pre: Mapping[str, Any], post: Mapping[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Fields that moved: those that set the verdict (``changed``) and the rest
+    (``informative``)."""
+    moved = sorted(k for k in set(pre) | set(post) if pre.get(k) != post.get(k))
+    setting = {k for k in VERDICT_FIELDS if k in moved}
+    if _thermal_moved(pre, post):
+        setting.add(THERMAL)
+    return [k for k in moved if k in setting], [k for k in moved if k not in setting]
 
 
 def verdict(
@@ -181,17 +200,14 @@ def verdict(
     reasons += [
         f"thermal {zone} moved more than 10 degC" for zone in _thermal_moved(env_pre, env_post)
     ]
-    reasons += [
-        f"clock {m['clock']}: pre and post fits disagree; unaligned"
-        for m in mappings
-        if not m["agree"]
-    ]
+    reasons += [f"clock {m['clock']}: {m['reason']}; unaligned" for m in mappings if not m["agree"]]
     for probe_id in sorted(probes):
         entry = probes[probe_id]
         if entry["silent"] and entry["armed"] != "declared_unobserved":
             reasons.append(f"probe {probe_id} silent")
-        if entry["lost"]:
-            reasons.append(f"probe {probe_id} lost {entry['lost']}")
+        for count in ("lost", "out_of_span", "no_pairs"):
+            if entry[count]:
+                reasons.append(f"probe {probe_id} {count} {entry[count]}")
     return ("degraded", reasons) if reasons else ("ok", [])
 
 
@@ -262,46 +278,69 @@ def assemble(
         "raw": raws,
         "provenance": {"tags": list(obs.tags)},
     }
-    mid = (start + end) // 2
+    res_ref = int(obs.floor["getres_ns"])
     clocks = domain_clocks(probes)
     mappings = []
     for probe_id in sorted(obs.pairs):
-        phases = obs.pairs[probe_id]
+        phases, clock = obs.pairs[probe_id], clocks[probe_id]
         cal = calibrate(
-            phases.get("pre", []), phases.get("post", []), reference, clocks[probe_id], mid
+            phases.get("pre", []),
+            phases.get("post", []),
+            reference,
+            clock,
+            res_ref=res_ref,
+            res_other=resolution(probes, clock),
         )
         mappings.append(
             {
-                "clock": clocks[probe_id],
+                "clock": clock,
                 "pre": cal.pre.entry(),
                 "post": cal.post.entry(),
                 "agree": cal.agree,
+                "reason": cal.reason,
             }
         )
+    no_pairs: list[str] = []
     if chain is not None:
-        decoded = decode(out, bundle)
+        decoded = decode(out, bundle, res_ref)
         counts = {
-            p: {"events": c.events, "lost": c.lost, "silent": c.silent}
+            p: {
+                "events": c.events,
+                "lost": c.lost,
+                "out_of_span": c.out_of_span,
+                "no_pairs": c.no_pairs,
+                "silent": c.silent,
+            }
             for p, c in decoded.counts.items()
         }
         bundle["clocks"] = [decoded.maps[c].entry() for c in sorted(decoded.maps)]
+        no_pairs = list(decoded.no_pairs)
     else:
         counts = {}
         bundle["clocks"] = []
     for probe_id, probe in by_id.items():
         if probe["source"] in ADAPTERS and probe_id not in counts:
-            counts[probe_id] = {"events": 0, "lost": 0, "silent": True}
+            counts[probe_id] = {
+                "events": 0,
+                "lost": 0,
+                "out_of_span": 0,
+                "no_pairs": 0,
+                "silent": True,
+            }
     bundle["counts"] = counts
     cal_probes = {p: {**counts[p], "armed": obs.armed.get(p, "not_armed")} for p in sorted(counts)}
     result, reasons = verdict(obs.env_pre, obs.env_post, mappings, cal_probes)
+    changed, informative = environment_moves(obs.env_pre, obs.env_post)
     bundle["calibration"] = {
         "floor": obs.floor,
         "mappings": mappings,
+        "no_pairs": no_pairs,
         "probes": cal_probes,
         "environment": {
             "pre": obs.env_pre,
             "post": obs.env_post,
-            "changed": _changed(obs.env_pre, obs.env_post),
+            "changed": changed,
+            "informative": informative,
         },
         "verdict": result,
         "reasons": reasons,
@@ -360,6 +399,11 @@ def capture(
     pair_probes = [
         p for p in probes["probes"] if p["source"] == PAIRS_SOURCE and clocks[p["id"]] != reference
     ]
+    for probe in pair_probes:
+        try:
+            resolution(probes, clocks[probe["id"]])
+        except HopboundFileError as exc:
+            raise CaptureRefused(f"{exc}; window not opened") from exc
     # before the window: floor, environment, clock pairing, probes armed
     floor = seams.floor(reference)
     env_pre = seams.environment()
