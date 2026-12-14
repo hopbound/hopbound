@@ -20,6 +20,7 @@ from hopbound.instrument.clocks import (
     Pair,
     agree,
     calibrate,
+    ceil_float,
     fit,
     identity,
     unaligned,
@@ -362,3 +363,12 @@ def test_a_phase_that_cannot_be_fitted_gives_its_reason() -> None:
 def test_calibrate_refuses_an_unknown_argument() -> None:
     with pytest.raises(TypeError, match="res_others"):
         calibrate(_phase(0, 1000), _phase(100_000, 1000), "ref", "o", res_others=1)
+
+
+def test_a_stated_error_is_never_rounded_down_on_its_way_to_a_float() -> None:
+    # every stated error is a whole number plus 1/2, exact as a float up to 2**52; beyond that a
+    # float would round it down, and the record must round up instead
+    value = Fraction(2**53 + 1)
+    assert Fraction(float(value)) < value
+    assert Fraction(ceil_float(value)) >= value
+    assert ceil_float(Fraction(7, 2)) == 3.5
