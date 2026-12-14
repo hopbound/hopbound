@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
-"""Git pre-commit hook: ``make check``, then ``make live``; any failure refuses the commit.
+"""Git pre-commit hook: no staged run or build output, then ``make check``, then ``make live``;
+any failure refuses the commit.
 
 The live tests drive the reference stub through systemd user scopes. When no user systemd
 session answers, they cannot run: the hook says so and refuses the commit (never a silent pass).
@@ -10,11 +11,13 @@ Enabled per clone with ``git config core.hooksPath .githooks`` (local configurat
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
 TIMEOUT_S = 1800
 PROBE_TIMEOUT_S = 15
+OUTPUT_DIRS = ("build/", "hopbound-runs/")
 
 
 def make(top: str, target: str) -> int:
@@ -45,6 +48,25 @@ def user_systemd_answers() -> bool:
     return bool(probe.stdout.strip())
 
 
+def staged_outputs(top: str) -> list[str]:
+    """Staged paths under ``build/``, ``hopbound-runs/`` or ``$HOPBOUND_RUNS_DIR`` (when that
+    directory lies inside the tree): run and build output is never committed."""
+    prefixes = list(OUTPUT_DIRS)
+    runs = os.environ.get("HOPBOUND_RUNS_DIR")
+    if runs:
+        rel = os.path.relpath(os.path.abspath(runs), top)
+        if rel != "." and not rel.startswith(".."):
+            prefixes.append(rel.rstrip("/") + "/")
+    names = subprocess.run(  # noqa: S603 -- DEV-001
+        ["git", "-C", top, "diff", "--cached", "--name-only", "-z"],  # noqa: S607 -- DEV-002
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.split("\0")
+    return [name for name in names if name and name.startswith(tuple(prefixes))]
+
+
 def main() -> int:
     """Run the checks; return non-zero to refuse the commit."""
     top = subprocess.run(  # noqa: S603 -- DEV-001
@@ -54,6 +76,14 @@ def main() -> int:
         text=True,
         timeout=60,
     ).stdout.strip()
+    outputs = staged_outputs(top)
+    if outputs:
+        for name in outputs:
+            print(f"pre-commit: staged run or build output: {name}", file=sys.stderr)
+        print(
+            "pre-commit: run and build output is never committed; commit refused", file=sys.stderr
+        )
+        return 1
     if make(top, "check") != 0:
         print("pre-commit: make check failed; commit refused", file=sys.stderr)
         return 1

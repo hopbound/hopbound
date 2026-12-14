@@ -53,5 +53,6 @@ addopts = "-p no:cacheprovider"
 markers = ["live: needs a systemd user session on this host; run with `make live`"]
 
 [tool.coverage.run]
+data_file = "build/.coverage"
 source = ["hopbound"]
 branch = true

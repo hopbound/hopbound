@@ -15,6 +15,11 @@ Live tests drive the reference stub through systemd user scopes. The pre-commit 
 `live: NOT RUN (no user systemd session)` and refuses the commit. CI runners have no user systemd
 session: the workflow prints `live: NOT RUN (no user systemd on CI runners)`.
 
+Run and build output stays out of the tree's history. Runs go under `--runs-dir`, else
+`$HOPBOUND_RUNS_DIR`, else `hopbound-runs/`; coverage data and reports go under `build/`. Before
+anything else, the pre-commit hook refuses a commit that stages a path under `build/`,
+`hopbound-runs/` or `$HOPBOUND_RUNS_DIR`.
+
 ## Components
 
 | Component | Driver | Language | Check target |

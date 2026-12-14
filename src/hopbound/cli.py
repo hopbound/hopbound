@@ -38,14 +38,30 @@ def fresh_dir(path: Path) -> Path:
     return path
 
 
-def default_run_dir(prefix: str) -> Path:
-    """``hopbound-runs/<prefix>-<UTC time>`` under the working directory."""
-    return Path("hopbound-runs") / f"{prefix}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+RUNS_DIR_ENV = "HOPBOUND_RUNS_DIR"
+DEFAULT_RUNS_DIR = "hopbound-runs"
+
+
+RUNS_HELP = (
+    "where a run directory is created when --out is absent "
+    f"(default: ${RUNS_DIR_ENV}, else {DEFAULT_RUNS_DIR}/)"
+)
+
+
+def runs_dir(flag: str | None = None) -> Path:
+    """Where run directories go: ``--runs-dir``, else ``$HOPBOUND_RUNS_DIR``, else
+    ``hopbound-runs/`` in the working directory."""
+    return Path(flag or os.environ.get(RUNS_DIR_ENV) or DEFAULT_RUNS_DIR)
+
+
+def default_run_dir(prefix: str, runs: str | None = None) -> Path:
+    """``<runs directory>/<prefix>-<UTC time>``."""
+    return runs_dir(runs) / f"{prefix}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
 
 
 def _conform(args: argparse.Namespace) -> int:
     profile = Path(args.profile)
-    out = fresh_dir(Path(args.out) if args.out else default_run_dir("conform"))
+    out = fresh_dir(Path(args.out) if args.out else default_run_dir("conform", args.runs_dir))
     fixture = Fixture.load(profile)
     results = conform_profile(fixture, out) if fixture else []
     write_results(results, out / "conformance")
@@ -146,7 +162,7 @@ def _ledger(args: argparse.Namespace) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     plan = load_plan(Path(args.manifest))
-    out = fresh_dir(Path(args.out) if args.out else default_run_dir("run"))
+    out = fresh_dir(Path(args.out) if args.out else default_run_dir("run", args.runs_dir))
     record = run(plan, out)
     for entry in record["captures"]:
         reasons = "; ".join(entry["calibration"]["reasons"])
@@ -215,6 +231,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     runner = verbs.add_parser("run", help="run every arm of a manifest and write one record")
     runner.add_argument("manifest")
     runner.add_argument("--out", help="run directory (created; refused if not empty)")
+    runner.add_argument("--runs-dir", help=RUNS_HELP)
     handlers["run"] = _run
 
     validate = verbs.add_parser("validate", help="validate any Hopbound file against its schema")
@@ -226,6 +243,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     )
     conform.add_argument("profile")
     conform.add_argument("--out", help="run directory (created; refused if not empty)")
+    conform.add_argument("--runs-dir", help=RUNS_HELP)
     handlers["conform"] = _conform
     return parser, handlers
 

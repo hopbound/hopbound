@@ -109,6 +109,7 @@ RANDOM_SEED ?=
 # Live tests drive the reference stub through systemd user scopes; they need a user session,
 # which CI runners lack, so they run in `make live`, not in `make check`.
 tests:
+	@mkdir -p build
 	$(BIN)/pytest -p no:randomly -q -m "not live"
 	$(BIN)/coverage run -m pytest -p randomly -m "not live" $(if $(RANDOM_SEED),--randomly-seed=$(RANDOM_SEED))
 
@@ -117,8 +118,8 @@ live:
 
 # W tier: coverage of changed lines against DIFF_BASE; warns, never fails the target.
 coverage:
-	@$(BIN)/coverage xml -q -o coverage.xml && \
-	  $(BIN)/diff-cover coverage.xml --compare-branch=$(DIFF_BASE) --fail-under=100 \
+	@$(BIN)/coverage xml -q -o build/coverage.xml && \
+	  $(BIN)/diff-cover build/coverage.xml --compare-branch=$(DIFF_BASE) --fail-under=100 \
 	  || echo "WARN (W tier): changed lines not fully covered (see above)"
 
 # Fresh environment from the pinned files only.
@@ -131,7 +132,10 @@ venv:
 # First ledger from a fresh clone: the environment from the pins, one capture of the reference
 # stub (started and stopped through its fixture, stimulated in the window), then its ledger, under
 # $(FIRST). Every capture is tagged virtual; nothing timed here is a result.
-FIRST := hopbound-runs/first-ledger
+# Runs go under $(HOPBOUND_RUNS_DIR): from the environment, else hopbound-runs/ (never staged).
+HOPBOUND_RUNS_DIR ?= hopbound-runs
+export HOPBOUND_RUNS_DIR
+FIRST := $(HOPBOUND_RUNS_DIR)/first-ledger
 TIP    = $(PY) -c 'import sys; from pathlib import Path; from hopbound.fixture.runner import Fixture; \
   f = Fixture.load(Path("profiles/stub")); r = f.run(sys.argv[1], (), Path(sys.argv[2])); \
   print(sys.argv[1] + ": " + r.data.get("status", "?")); sys.exit(0 if r.ok else 1)'

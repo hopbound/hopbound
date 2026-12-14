@@ -46,5 +46,33 @@ def test_failing_items_are_written_one_file_each(
     assert "conform" in capsys.readouterr().out
 
 
-def test_default_run_directory_is_under_hopbound_runs() -> None:
-    assert default_run_dir("conform").parts[0] == "hopbound-runs"
+def test_runs_directory_flag_wins_over_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOPBOUND_RUNS_DIR", str(tmp_path / "from-env"))
+    assert default_run_dir("conform", str(tmp_path / "from-flag")).parent == tmp_path / "from-flag"
+
+
+def test_runs_directory_from_the_environment_without_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOPBOUND_RUNS_DIR", str(tmp_path / "from-env"))
+    assert default_run_dir("conform").parent == tmp_path / "from-env"
+
+
+def test_runs_directory_defaults_to_hopbound_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HOPBOUND_RUNS_DIR", raising=False)
+    assert default_run_dir("conform").parent == Path("hopbound-runs")
+    monkeypatch.setenv("HOPBOUND_RUNS_DIR", "")  # set but empty counts as unset
+    assert default_run_dir("conform").parent == Path("hopbound-runs")
+
+
+def test_conform_creates_its_run_directory_under_runs_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOPBOUND_RUNS_DIR", str(tmp_path / "from-env"))
+    assert main(["conform", str(tmp_path), "--runs-dir", str(tmp_path / "runs")]) == 1
+    (made,) = (tmp_path / "runs").iterdir()
+    assert made.name.startswith("conform-")
+    assert (made / "conformance").is_dir()
+    assert not (tmp_path / "from-env").exists()
