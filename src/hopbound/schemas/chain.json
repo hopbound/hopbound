@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hopbound:chain:v0",
+  "title": "hopbound/chain/v0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "hopbound/chain/v0"
+    },
+    "path": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "deadline_ref": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    },
+    "definition": {
+      "enum": [
+        "reaction_time",
+        "data_age",
+        "reduced_data_age"
+      ]
+    },
+    "boundaries": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "probe": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "observed": {
+                "enum": [
+                  true,
+                  false,
+                  "lower-bound",
+                  "pending-check"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "probe",
+              "observed"
+            ]
+          },
+          {
+            "if": {
+              "properties": {
+                "observed": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "hops": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "from": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "branch": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "visibility": {
+            "enum": [
+              "boundary",
+              "platform"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "from",
+          "to",
+          "visibility"
+        ]
+      }
+    },
+    "end_to_end": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ]
+    },
+    "correlation": {
+      "type": "object",
+      "properties": {
+        "strategy": {
+          "enum": [
+            "in-band",
+            "stimulus-encoded"
+          ]
+        },
+        "field": {
+          "type": "string"
+        },
+        "decoder": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "strategy"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "path",
+    "boundaries",
+    "hops",
+    "correlation"
+  ]
+}

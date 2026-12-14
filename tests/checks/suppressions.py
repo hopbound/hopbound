@@ -36,6 +36,10 @@ SUPPRESSION = re.compile(
             "--exclude-" + "files",
             "pragma:" + r"\s*allowlist",
             "--ignore-" + "vuln",
+            "ignore_missing" + "_imports",
+            "follow_untyped" + "_imports",
+            "untyped_calls" + "_exclude",
+            "disable_error" + "_code",
         ]
     )
 )

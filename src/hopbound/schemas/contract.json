@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hopbound:contract:v0",
+  "title": "hopbound/contract/v0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "hopbound/contract/v0"
+    },
+    "contracts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "spans": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "kind": {
+            "enum": [
+              "budget",
+              "monitor"
+            ]
+          },
+          "budget": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "number"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "at_hz": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "unit"
+            ]
+          },
+          "definition": {
+            "enum": [
+              "reaction_time",
+              "data_age",
+              "reduced_data_age"
+            ]
+          },
+          "detection": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "basis": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "unit",
+              "basis"
+            ]
+          },
+          "reaction": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "basis": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "unit",
+              "basis"
+            ]
+          },
+          "status": {
+            "enum": [
+              "assumed",
+              "derived"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "needs": {},
+          "promise": {},
+          "floor": {},
+          "tail": {},
+          "sensitivity": {}
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "spans",
+          "status",
+          "source"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "contracts"
+  ]
+}

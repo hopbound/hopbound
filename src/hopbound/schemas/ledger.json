@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hopbound:ledger:v0",
+  "title": "hopbound/ledger/v0",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/header"
+    },
+    {
+      "$ref": "#/$defs/row"
+    }
+  ],
+  "$defs": {
+    "header": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "hopbound/ledger/v0"
+        },
+        "bundle_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "reference_clock": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "definition": {
+          "enum": [
+            "reaction_time",
+            "data_age",
+            "reduced_data_age"
+          ]
+        },
+        "warmup_excluded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "calibration": {
+          "type": "object",
+          "properties": {
+            "verdict": {
+              "enum": [
+                "ok",
+                "degraded",
+                "fail"
+              ]
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "verdict",
+            "reasons"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "bundle_sha256",
+        "reference_clock",
+        "warmup_excluded",
+        "calibration"
+      ]
+    },
+    "row": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "hops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "delta_ns": {
+                "type": "integer"
+              },
+              "clock": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "mapping": {
+                "type": "string"
+              },
+              "error_ns": {
+                "type": "number",
+                "minimum": 0
+              },
+              "unaligned": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "to",
+              "delta_ns",
+              "error_ns"
+            ]
+          }
+        },
+        "sum_ns": {
+          "type": "integer"
+        },
+        "end_to_end_ns": {
+          "type": "integer"
+        },
+        "residual_ns": {
+          "type": "integer"
+        },
+        "end_to_end": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            },
+            "to": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "from",
+            "to"
+          ]
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "minItems": 1
+        },
+        "unaligned": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "item",
+        "branch",
+        "hops"
+      ]
+    }
+  }
+}

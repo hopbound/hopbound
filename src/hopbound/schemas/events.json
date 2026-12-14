@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hopbound:events:v0",
+  "title": "hopbound/events/v0",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/header"
+    },
+    {
+      "$ref": "#/$defs/event"
+    }
+  ],
+  "$defs": {
+    "header": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "hopbound/events/v0"
+        },
+        "bundle": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema"
+      ]
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "boundary": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "item": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "t": {
+          "type": "integer"
+        },
+        "clock": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "src": {
+          "type": "string"
+        },
+        "attrs": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "boundary",
+        "item",
+        "t",
+        "clock",
+        "src"
+      ]
+    }
+  }
+}

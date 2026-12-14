@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hopbound:clocks:v0",
+  "title": "hopbound/clocks/v0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "hopbound/clocks/v0"
+    },
+    "reference": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pair": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "method": {
+            "enum": [
+              "identity",
+              "paired-event",
+              "unaligned"
+            ]
+          },
+          "offset_ns": {
+            "type": "number"
+          },
+          "drift_ppm": {
+            "type": "number"
+          },
+          "error_ns": {
+            "type": "number",
+            "minimum": 0
+          },
+          "window": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "start_ns": {
+                    "type": "integer"
+                  },
+                  "end_ns": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "start_ns",
+                  "end_ns"
+                ]
+              }
+            ]
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "pair",
+          "method",
+          "offset_ns",
+          "drift_ppm",
+          "error_ns",
+          "window",
+          "n"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "reference",
+    "entries"
+  ]
+}
