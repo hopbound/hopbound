@@ -4,12 +4,13 @@
 
 The target is a ROS 2 chain in its own container image (built from the target repository's
 ``docker/Dockerfile`` as ``arm-stop-pipeline:jazzy``). This profile acts on it from outside, as the
-user, through ``docker``: ``start`` runs the image detached with the run directory mounted, starts
-``lttng-sessiond`` and the traced launch; ``stop`` sends SIGINT to the launch (the trace session is
-destroyed and flushed), waits for the container to end, then converts the trace with ``ctf2jsonl``
-in a fresh container. Each verb prints one JSON object with ``status`` and writes only into
-``$HOPBOUND_RUN_DIR``. Periods: ``start [camera_ms] [decision_ms]``, else ``ARM_STOP_CAMERA_MS``
-and ``ARM_STOP_DECISION_MS``, else 100 and 100.
+user, through ``docker``: ``start`` runs the image detached with the run directory, the target
+repository and the target's colcon install (``$ARM_STOP_WS/install``, built by the target, never by
+this profile) mounted, starts ``lttng-sessiond`` and the traced launch; ``stop`` sends SIGINT to
+the launch (the trace session is destroyed and flushed), waits for the container to end, then
+converts the trace with ``ctf2jsonl`` in a fresh container. Each verb prints one JSON object with
+``status`` and writes only into ``$HOPBOUND_RUN_DIR``. Periods: ``start [camera_ms]
+[decision_ms]``, else ``ARM_STOP_CAMERA_MS`` and ``ARM_STOP_DECISION_MS``, else 100 and 100.
 """
 
 from __future__ import annotations
@@ -49,13 +50,19 @@ NODES = MappingProxyType(
         "stop_decision": "decision_node",
     }
 )
-# inside the container: the run directory, the target repository (read-only), the converter
+WORKSPACE_ENV = "ARM_STOP_WS"
+WORKSPACE_DEFAULT = (".cache", "arm-stop-pipeline", "ws")  # under HOME, the target's default
+# inside the container: the run directory; the target repository and its install, read-only at the
+# paths the target's own container uses (the install's setup scripts were built for /ws/install);
+# the converter
 RUN_MOUNT = "/hb-run"
-TARGET_MOUNT = "/ws"
+TARGET_MOUNT = "/ws/src/arm-stop-pipeline"
+INSTALL_MOUNT = "/ws/install"
 CONVERTER_MOUNT = "/hb"
 LAUNCH = (
     'set -e; export HOME=/tmp/hb-home; mkdir -p "$HOME"; '
-    "source /opt/ros/jazzy/setup.bash; source /ws/ros2_ws/install/setup.bash; "
+    "source /opt/ros/jazzy/setup.bash; "
+    f"source {INSTALL_MOUNT}/setup.bash; "
     "lttng-sessiond --daemonize; "
     "exec ros2 launch arm_stop_chain chain_trace.launch.py "
     f"session:={SESSION} base_path:={RUN_MOUNT}/{TRACE_DIR} "
@@ -111,6 +118,15 @@ def periods(args: Sequence[str], env: Mapping[str, str]) -> tuple[int, int]:
     return parsed[0], parsed[1]
 
 
+def install_dir(env: Mapping[str, str]) -> Path:
+    """The target's colcon install, ``$ARM_STOP_WS/install`` (the target's default workspace)."""
+    workspace = env.get(WORKSPACE_ENV)
+    if workspace:
+        return Path(workspace) / "install"
+    home = Path(env["HOME"]) if env.get("HOME") else Path.home()
+    return home.joinpath(*WORKSPACE_DEFAULT, "install")
+
+
 def running(ctx: Context) -> bool:
     """True while the profile's container runs."""
     done = ctx.docker("inspect", "--format", "{{.State.Running}}", CONTAINER)
@@ -154,6 +170,7 @@ def verb_describe(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
             "image": IMAGE,
             "image_id": image.stdout.strip() if image.returncode == 0 else None,
             "base_image": base,
+            "install": str(install_dir(ctx.env)),
             "middleware": {
                 "distro": "jazzy",
                 "rmw": "rmw_fastrtps_cpp",
@@ -203,6 +220,8 @@ def verb_start(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
         "ROS_DOMAIN_ID=42",
         "-v",
         f"{ctx.target.resolve()}:{TARGET_MOUNT}:ro",
+        "-v",
+        f"{install_dir(ctx.env).resolve()}:{INSTALL_MOUNT}:ro",
         "-v",
         f"{run_dir}:{RUN_MOUNT}",
         "-w",

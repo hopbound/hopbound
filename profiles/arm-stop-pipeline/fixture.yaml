@@ -3,7 +3,7 @@
 # Fixture: the TIP verbs this profile offers, one executable each under scripts/. Not offered
 # (declared absent): load, stimulate, inject, apply, revert.
 schema: hopbound/fixture/v0
-environment: [ARM_STOP_PIPELINE, HOME, ARM_STOP_CAMERA_MS, ARM_STOP_DECISION_MS]
+environment: [ARM_STOP_PIPELINE, ARM_STOP_WS, HOME, ARM_STOP_CAMERA_MS, ARM_STOP_DECISION_MS]
 actions:
   describe: { script: scripts/describe.py, timeout_s: 30 }
   start: { script: scripts/start.py, timeout_s: 120 }

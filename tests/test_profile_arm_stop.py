@@ -157,7 +157,7 @@ def test_periods_from_arguments_then_environment_then_defaults() -> None:
 
 def test_start_runs_the_image_detached_with_mounts_and_periods(tmp_path: Path) -> None:
     docker = FakeDocker()
-    c = ctx(tmp_path, docker, {"ARM_STOP_DECISION_MS": "20"})
+    c = ctx(tmp_path, docker, {"ARM_STOP_DECISION_MS": "20", "ARM_STOP_WS": str(tmp_path / "ws")})
     (c.run_dir / "ctf" / "old").mkdir(parents=True)
     (c.run_dir / "ros2.jsonl").write_text("stale", encoding="utf-8")
     result = TIP.verb_start(c, [])
@@ -169,7 +169,10 @@ def test_start_runs_the_image_detached_with_mounts_and_periods(tmp_path: Path) -
     }
     (run,) = [a for a in docker.calls if a[:3] == ["docker", "run", "-d"]]
     assert run[-3:] == ["launch", "100", "20"]
-    assert f"{c.target.resolve()}:/ws:ro" in run
+    assert f"{c.target.resolve()}:/ws/src/arm-stop-pipeline:ro" in run
+    assert f"{(tmp_path / 'ws' / 'install').resolve()}:/ws/install:ro" in run
+    (script,) = [a for a in run if "ros2 launch" in a]
+    assert "source /ws/install/setup.bash;" in script
     assert f"{c.run_dir.resolve()}:/hb-run" in run
     assert f"{os.getuid()}:{os.getgid()}" in run
     assert "arm-stop-pipeline:jazzy" in run
@@ -178,6 +181,14 @@ def test_start_runs_the_image_detached_with_mounts_and_periods(tmp_path: Path) -
     again = TIP.verb_start(c, [])
     assert again["note"] == "already running"
     assert sum(a[:3] == ["docker", "run", "-d"] for a in docker.calls) == 1
+
+
+def test_install_is_arm_stop_ws_else_the_target_default_under_home(tmp_path: Path) -> None:
+    assert TIP.install_dir({"ARM_STOP_WS": "/w", "HOME": "/h"}) == Path("/w/install")
+    assert TIP.install_dir({"ARM_STOP_WS": "", "HOME": "/h"}) == Path(
+        "/h/.cache/arm-stop-pipeline/ws/install"
+    )
+    assert TIP.install_dir({}) == Path.home() / ".cache" / "arm-stop-pipeline" / "ws" / "install"
 
 
 def test_start_without_the_target_repository_is_an_error(tmp_path: Path) -> None:
@@ -232,7 +243,7 @@ def test_status_reset_collect(tmp_path: Path) -> None:
 
 
 def test_describe_names_target_image_middleware_and_periods(tmp_path: Path) -> None:
-    c = ctx(tmp_path, FakeDocker(), {"ARM_STOP_DECISION_MS": "20"})
+    c = ctx(tmp_path, FakeDocker(), {"ARM_STOP_DECISION_MS": "20", "HOME": "/h"})
     result = TIP.verb_describe(c, [])
     assert result["target"] == {"name": "arm-stop-pipeline", "version": "0123abc"}
     environment = result["environment"]
@@ -245,6 +256,7 @@ def test_describe_names_target_image_middleware_and_periods(tmp_path: Path) -> N
         "stop_decision": "SingleThreadedExecutor",
     }
     assert (environment["camera_ms"], environment["decision_ms"]) == (100, 20)
+    assert environment["install"] == str(Path("/h/.cache/arm-stop-pipeline/ws/install"))
     fixture = Fixture.load(PROFILE)
     assert fixture is not None
     assert set(result["verbs"]) == set(fixture.verbs)
