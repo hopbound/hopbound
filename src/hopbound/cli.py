@@ -15,7 +15,7 @@ from typing import Any
 from hopbound.fixture.conform import conform_profile, write_results
 from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
 from hopbound.instrument import stat
-from hopbound.instrument.capture import Options, Target, capture
+from hopbound.instrument.capture import Options, Target, capture, finalized_by_stop
 from hopbound.instrument.decode import write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
 from hopbound.method.plan import load_plan
@@ -108,10 +108,15 @@ def _capture(args: argparse.Namespace) -> int:
         if not (aggressor and sep and level):
             raise HopboundFileError(f"--load takes <aggressor>:<level>, got '{spec}'")
         loads.append((aggressor, level))
-    fixture = Fixture.load(profile) if (args.stimulate or loads) else None
+    finalized = finalized_by_stop(probes)
+    fixture = Fixture.load(profile) if (args.stimulate or loads or finalized) else None
     if (args.stimulate or loads) and (fixture is None or run_dir is None):
         raise HopboundFileError(
             "--stimulate and --load need the profile's fixture and a run directory"
+        )
+    if finalized and (fixture is None or run_dir is None):
+        raise HopboundFileError(
+            "a probe is finalized_by stop: capture needs the profile's fixture and a run directory"
         )
 
     def during() -> list[dict[str, Any]]:
@@ -130,6 +135,8 @@ def _capture(args: argparse.Namespace) -> int:
             return done
         for aggressor, _ in loads:
             done += _actions(fixture.run("load", (aggressor, "idle"), run_dir))
+        if finalized:  # the probe file is complete only after stop: stop before the copy
+            done += _actions(fixture.run("stop", (), run_dir))
         return done
 
     out = Path(args.out)

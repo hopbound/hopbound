@@ -8,6 +8,11 @@ actions that belong inside the window (stimulus, load) come in through ``Options
 are copied whole after the window; decoding keeps only events inside it. The bundle's files are
 made read-only.
 
+Probes finalised at ``stop`` (``finalized_by: stop``): their file is complete only after the
+target stops, so the caller runs the fixture's ``stop`` in the ``after`` hook, before the copy.
+Such a probe may arm on the recorded fallback (``armed_at_read``): it is then recorded as armed,
+and the fallback and its reason are calibration reasons (verdict at best ``degraded``).
+
 Clock pairs: a non-reference clock is paired through a probe of source ``pairs`` in a domain on
 that clock. The pairs obtained before and after the window are written into ``raw/`` (one JSON
 object per line: phase, t_ref_send, t_other, t_ref_recv), so every decode refits them exactly.
@@ -29,7 +34,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from hopbound.instrument.adapters import ADAPTERS, ARM_CHECKS
+from hopbound.instrument.adapters import ADAPTERS, ARM_CHECKS, ARM_REASONS, ARMED_AT_READ
 from hopbound.instrument.clocks import Pair, calibrate
 from hopbound.instrument.decode import (
     PAIRS_SOURCE,
@@ -134,7 +139,17 @@ def arm_check(probe: Mapping[str, Any], path: Path | None) -> str:
     checker = ARM_CHECKS.get(probe["source"])
     if checker is None or path is None:
         return "not_armed"
-    return checker(path)
+    return checker(path, probe)
+
+
+def finalized_by_stop(probes: Mapping[str, Any]) -> bool:
+    """True when a probe's file is complete only after the target's ``stop``."""
+    return any(p.get("finalized_by") == "stop" for p in probes["probes"])
+
+
+def _arm_reason(probe: Mapping[str, Any], path: Path | None) -> str:
+    explain = ARM_REASONS.get(probe["source"])
+    return f" ({explain(path, probe)})" if explain is not None and path is not None else ""
 
 
 def pair_source(probe: Mapping[str, Any], path: Path | None, phase: str) -> list[Pair]:
@@ -328,8 +343,17 @@ def assemble(
                 "silent": True,
             }
     bundle["counts"] = counts
-    cal_probes = {p: {**counts[p], "armed": obs.armed.get(p, "not_armed")} for p in sorted(counts)}
+    armed = {p: "armed" if s == ARMED_AT_READ else s for p, s in obs.armed.items()}
+    cal_probes = {p: {**counts[p], "armed": armed.get(p, "not_armed")} for p in sorted(counts)}
     result, reasons = verdict(obs.env_pre, obs.env_post, mappings, cal_probes)
+    fallbacks = [
+        f"probe {p} armed on the fallback: clock not asserted at arm time; asserted at read"
+        for p, s in sorted(obs.armed.items())
+        if s == ARMED_AT_READ
+    ]
+    if fallbacks:
+        reasons = [*reasons, *fallbacks]
+        result = "degraded" if result == "ok" else result
     changed, informative = environment_moves(obs.env_pre, obs.env_post)
     bundle["calibration"] = {
         "floor": obs.floor,
@@ -419,8 +443,10 @@ def capture(
         )
     not_armed = sorted(p for p, state in armed.items() if state == "not_armed")
     if not_armed:
+        by_id = {p["id"]: p for p in probes["probes"]}
+        named = [p + _arm_reason(by_id[p], paths[p]) for p in not_armed]
         raise CaptureRefused(
-            f"probe(s) not armed before the window: {', '.join(not_armed)}; window not opened"
+            f"probe(s) not armed before the window: {', '.join(named)}; window not opened"
         )
     # the window
     start = seams.clock()

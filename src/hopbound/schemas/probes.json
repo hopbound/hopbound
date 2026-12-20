@@ -100,6 +100,11 @@
           "unobserved": {
             "type": "string",
             "minLength": 1
+          },
+          "finalized_by": {
+            "enum": [
+              "stop"
+            ]
           }
         },
         "additionalProperties": false,
