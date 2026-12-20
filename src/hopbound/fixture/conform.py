@@ -9,6 +9,10 @@ Fixture items: ``describe`` validates; every declared verb exists and returns JS
 and after; every declared load level runs; ``collect`` checksums match the bundle's ``raw``;
 after ``stimulate``, every boundary with ``observed: true`` has events.
 
+An item with nothing to exercise (no injection, control or load declared, or ``collect`` not
+offered) is recorded ``skip`` with the reason "not offered"; the check passes when no item fails
+and the lifecycle and instrument items ran.
+
 Instrument items, on one capture (the target started, ``stimulate`` inside the window, ``stop``
 right after it, so the copied files are final): every probe produces events or is declared
 unobserved; the checksums verify; decoding twice gives byte-identical output.
@@ -37,15 +41,49 @@ class ItemResult:
     item: str
     passed: bool
     detail: dict[str, Any]
+    skipped: bool = False
+
+    @property
+    def result(self) -> str:
+        """``pass``, ``fail`` or ``skip``."""
+        if self.skipped:
+            return "skip"
+        return "pass" if self.passed else "fail"
 
     def as_json(self) -> dict[str, Any]:
         """The item as written to the run directory."""
         return {
             "layer": self.layer,
             "item": self.item,
-            "result": "pass" if self.passed else "fail",
+            "result": self.result,
             "detail": self.detail,
         }
+
+
+class NotOffered(Exception):
+    """The profile offers nothing this item could exercise."""
+
+
+NOT_OFFERED = "not offered"
+REQUIRED_ITEMS = frozenset(
+    {
+        "start-status-stop-idempotent",
+        "probes-produce-events",
+        "checksums-verify",
+        "decode-twice-identical",
+    }
+)
+
+
+def _offered(session: Session, declared: str, verbs: tuple[str, ...]) -> None:
+    """Skip the item when there is nothing to exercise: nothing of ``declared`` in the fixture
+    (a declaration whose verb is missing is not skipped: it fails when run), or, with no
+    ``declared``, none of ``verbs`` offered."""
+    spec, fixture = session.fixture.spec, session.fixture
+    if declared and not spec.get(declared):
+        raise NotOffered(f"{NOT_OFFERED}: no {declared} declared")
+    if not declared and not any(fixture.offers(v) for v in verbs):
+        raise NotOffered(f"{NOT_OFFERED}: {', '.join(verbs)}")
 
 
 @dataclass
@@ -143,6 +181,7 @@ def _round_trip(session: Session, do: tuple[str, ...], undo: tuple[str, ...]) ->
 
 
 def _inject_revert(session: Session) -> tuple[bool, dict[str, Any]]:
+    _offered(session, "injections", ("inject", "revert"))
     trips = []
     session.act("start")
     for point in session.fixture.spec.get("injections", []):
@@ -154,6 +193,7 @@ def _inject_revert(session: Session) -> tuple[bool, dict[str, Any]]:
 
 def _apply_revert(session: Session) -> tuple[bool, dict[str, Any]]:
     """A control is judged with the first declared injection active, so lifting a cause shows."""
+    _offered(session, "controls", ("apply", "revert"))
     trips = []
     injections = session.fixture.spec.get("injections", [])
     session.act("start")
@@ -170,6 +210,7 @@ def _apply_revert(session: Session) -> tuple[bool, dict[str, Any]]:
 
 
 def _loads(session: Session) -> tuple[bool, dict[str, Any]]:
+    _offered(session, "loads", ("load",))
     runs = []
     session.act("start")
     for aggressor in session.fixture.spec.get("loads", []):
@@ -218,6 +259,7 @@ def _bundle(session: Session) -> Path:
 
 
 def _collect(session: Session) -> tuple[bool, dict[str, Any]]:
+    _offered(session, "", ("collect",))
     bundle = _bundle(session)
     files = session.act("collect").data.get("files", [])
     probes = load(session.fixture.profile_dir / "probes.yaml", expect="probes").data["probes"]
@@ -287,10 +329,19 @@ def run_items(
     for name, item in items:
         try:
             passed, detail = item(session)
+        except NotOffered as exc:
+            results.append(ItemResult(layer, name, True, {"reason": str(exc)}, skipped=True))
+            continue
         except (FixtureError, HopboundFileError) as exc:
             passed, detail = False, {"error": str(exc)}
         results.append(ItemResult(layer, name, passed, detail))
     return results
+
+
+def passed(results: list[ItemResult]) -> bool:
+    """No item failed, and the lifecycle and instrument items ran (were not skipped)."""
+    ran = {r.item for r in results if not r.skipped}
+    return bool(results) and all(r.passed for r in results) and ran >= REQUIRED_ITEMS
 
 
 def conform_profile(fixture: Fixture, run_dir: Path) -> list[ItemResult]:

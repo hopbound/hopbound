@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from hopbound.fixture.conform import conform_profile, write_results
+from hopbound.fixture.conform import conform_profile, passed, write_results
 from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
 from hopbound.instrument import stat
 from hopbound.instrument.capture import Options, Target, capture, finalized_by_stop
@@ -66,10 +66,11 @@ def _conform(args: argparse.Namespace) -> int:
     results = conform_profile(fixture, out) if fixture else []
     write_results(results, out / "conformance")
     for result in results:
-        print(f"{result.layer:10} {result.item:34} {'PASS' if result.passed else 'FAIL'}")
-    passed = bool(results) and all(r.passed for r in results)
-    print(f"conform {profile}: {'PASS' if passed else 'FAIL'} ({out})")
-    return 0 if passed else 1
+        reason = f"  ({result.detail['reason']})" if result.skipped else ""
+        print(f"{result.layer:10} {result.item:34} {result.result.upper()}{reason}")
+    ok = passed(results)
+    print(f"conform {profile}: {'PASS' if ok else 'FAIL'} ({out})")
+    return 0 if ok else 1
 
 
 def _list(args: argparse.Namespace) -> int:
