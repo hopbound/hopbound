@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Fixture: the TIP verbs this profile offers, one executable each under scripts/. Not offered
+# (declared absent): load, stimulate, inject, apply, revert.
+schema: hopbound/fixture/v0
+environment: [ARM_STOP_PIPELINE, HOME, ARM_STOP_CAMERA_MS, ARM_STOP_DECISION_MS]
+actions:
+  describe: { script: scripts/describe.py, timeout_s: 30 }
+  start: { script: scripts/start.py, timeout_s: 120 }
+  stop: { script: scripts/stop.py, timeout_s: 600 }
+  status: { script: scripts/status.py, timeout_s: 30 }
+  reset: { script: scripts/reset.py, timeout_s: 60 }
+  collect: { script: scripts/collect.py, timeout_s: 60 }

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: port declaration for the chain in a container on a Linux host (deployment model D0).
+schema: hopbound/port/v0
+platform:
+  name: linux-host-container
+  description: >-
+    Ubuntu 22.04 host; the target runs in an Ubuntu 24.04 container (ROS 2 Jazzy).
+    Middleware: distro jazzy; RMW rmw_fastrtps_cpp; executor SingleThreadedExecutor per node
+    (camera, detector, stop_decision; one process each); timers wall; tracing ros2_tracing,
+    LTTng userspace only.
+deployment: { models: [D0], placement: "one container on one host; three node processes" }
+coverage:
+  - { layer: middleware, observed: "every boundary of the chain (ros2_tracing userspace events)" }
+clocks:
+  - { clock: host-mono, mapping: "identity (LTTng monotonic clock = host CLOCK_MONOTONIC)", error: "0 ns" }
+differences: []
+declared_absent:
+  - { capability: kernel-scheduling-events, line: "the container cannot load LTTng kernel modules" }
+  - { capability: ros-time-timers, line: "none: wall timers only" }

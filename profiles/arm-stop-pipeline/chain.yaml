@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Instrument: camera -> detector -> stop decision -> command, one branch, seven boundaries, all on
+# host-mono. Items are linked publish -> take by the DDS writer timestamp.
+schema: hopbound/chain/v0
+path: { id: arm-stop-pipeline }
+definition: reaction_time
+boundaries:
+  - { id: camera-start, probe: p-ros2, observed: true }
+  - { id: camera-pub, probe: p-ros2, observed: true }
+  - { id: detector-start, probe: p-ros2, observed: true }
+  - { id: detector-pub, probe: p-ros2, observed: true }
+  - { id: stop_decision-cached, probe: p-ros2, observed: true }
+  - { id: stop_decision-tick, probe: p-ros2, observed: true }
+  - { id: stop_decision-pub, probe: p-ros2, observed: true }
+hops:
+  - { id: camera-compute, from: camera-start, to: camera-pub, branch: main, visibility: boundary }
+  - { id: frames, from: camera-pub, to: detector-start, branch: main, visibility: boundary }
+  - { id: detector-compute, from: detector-start, to: detector-pub, branch: main, visibility: boundary }
+  - { id: detections, from: detector-pub, to: stop_decision-cached, branch: main, visibility: boundary }
+  - { id: sampling-wait, from: stop_decision-cached, to: stop_decision-tick, branch: main, visibility: boundary }
+  - { id: decision-compute, from: stop_decision-tick, to: stop_decision-pub, branch: main, visibility: boundary }
+correlation:
+  strategy: in-band
+  field: rmw_publish_timestamp
+  pairing: >-
+    publish->take by rmw_publish.timestamp == rmw_take.source_timestamp (rmw_fastrtps_cpp);
+    unlinked takes are lost; sampled stage consumes the latest cached item

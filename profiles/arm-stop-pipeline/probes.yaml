@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Instrument: one ros2_tracing probe over the whole chain. The target's container shares the host
+# kernel, so the trace's monotonic clock is the host's CLOCK_MONOTONIC (identity mapping). The trace
+# is complete only after `stop`, which converts it (ctf2jsonl) into the probe's file.
+schema: hopbound/probes/v0
+target: { name: arm-stop-pipeline, version: 0.1.0 }
+reference_clock: host-mono
+domains:
+  - { id: container, kind: container-process, clock: host-mono, binding: ros2_tracing-ust }
+probes:
+  - id: p-ros2
+    domain: container
+    source: ros2-chain
+    finalized_by: stop
+    args:
+      file: ros2.jsonl
+      trace: ctf
+      stages:
+        - { kind: timer-source, node: camera, publishes: /frames }
+        - { kind: subscription-transform, node: detector, takes: /frames, publishes: /detections }
+        - { kind: sampled-timer, node: stop_decision, caches: /detections, publishes: /cmd }

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: run A (camera 100 ms, stop decision 100 ms). Start the run with
+# ARM_STOP_CAMERA_MS=100 ARM_STOP_DECISION_MS=100 in the environment; describe records them.
+# Every capture is tagged virtual; no result is published.
+schema: hopbound/manifest/v0
+target: { profile: profiles/arm-stop-pipeline, version: 0.1.0 }
+chain: profiles/arm-stop-pipeline/chain.yaml
+port: profiles/arm-stop-pipeline/port.yaml
+mode: scored
+provenance: [virtual]
+capture_s: 60
+arms:
+  - { id: R0 }
+repetitions: 1
+decision:
+  noise_rule: range
+  pass: [{ contract: arm-stop-budget, branch: main }]
