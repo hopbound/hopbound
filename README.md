@@ -104,8 +104,10 @@ inside is visible, controlled comparison where it is not.
 
 ## Principles
 
-- **Contracts at every boundary.** A deadline that exists only for the whole
-  path cannot be enforced anywhere.
+- **Contracts drive the measurement.** The use case's end-to-end timing
+  contract, with the conditions it must hold under, is the input; Hopbound
+  checks every run against it, and budgets at each boundary, given or derived
+  from measured demand, make it enforceable along the path.
 - **Evidence that does not depend on the system being judged.** A closed or
   unfamiliar component is characterised by its effect on its surroundings —
   with and without it — not by what it reports about itself.
