@@ -61,7 +61,7 @@ AUDIT_IGNORE += --ignore-vuln CVE-2026-144403  # DEV-004
 AUDIT_IGNORE += --ignore-vuln CVE-2026-144404  # DEV-004
 AUDIT_IGNORE += --ignore-vuln CVE-2026-144405  # DEV-004
 
-.PHONY: check tools format lint types static-state suppressions deps audit secrets tests coverage venv live first-ledger
+.PHONY: check tools format lint types static-state suppressions deps audit secrets tests coverage venv live first-ledger stub-record
 
 check: tools format lint types static-state suppressions deps audit secrets tests coverage
 	@echo "check: PASS"
@@ -156,3 +156,13 @@ first-ledger: $(BIN)/hopbound
 	$(BIN)/hopbound stat $(FIRST)/bundle
 	$(BIN)/hopbound ledger $(FIRST)/bundle
 	@$(SETTLE) note $(FIRST)/bundle
+
+# One validated record from a fresh clone: the stub's run plan, an idle and a busy arm, each
+# checked against the stub's timing contract. A failed contract is an
+# answer too: the target fails only if a run or the record does.
+RECORD := $(HOPBOUND_RUNS_DIR)/stub-record
+
+stub-record: $(BIN)/hopbound
+	rm -rf $(RECORD)
+	$(BIN)/hopbound run profiles/stub/manifest.yaml --out $(RECORD)
+	$(BIN)/hopbound validate $(RECORD)/record.json
