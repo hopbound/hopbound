@@ -257,16 +257,31 @@ class _Stage:
             self.act("apply", control)
 
     def wind_down(self) -> list[dict[str, Any]]:
-        """Revert the control, then the cause, then stop; ``stop`` runs even if a revert fails."""
+        """Revert the control, then the cause, then stop. Every one is attempted even when one
+        before it fails, and is noted in ``wind-down.json`` in the target's run directory; the
+        first error is raised after all of them. Returns the stop, for the bundle."""
         if self.wound_down:
             return []
         self.wound_down = True
-        try:
-            while self.undo:
-                self.act("revert", *self.undo.pop())
-        finally:
-            stopped = self.act("stop")
-        return [{"verb": "stop", "args": [], "status": str(stopped.data["status"])}]
+        steps = [*(("revert", args) for args in reversed(self.undo)), ("stop", ())]
+        first: FixtureError | None = None
+        attempts: list[dict[str, Any]] = []
+        for verb, args in steps:
+            try:
+                status = str(self.act(verb, *args).data["status"])
+            except FixtureError as exc:
+                first, status = first or exc, "failed"
+            attempts.append({"verb": verb, "args": list(args), "status": status})
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "wind-down.json").write_text(
+            dump_json({"attempts": attempts}), encoding="utf-8"
+        )
+        if first is not None:
+            said = ", ".join(
+                f"{' '.join([a['verb'], *a['args']])}: {a['status']}" for a in attempts
+            )
+            raise FixtureError(f"{first}; attempted: {said}") from first
+        return attempts[-1:]
 
 
 def take(ctx: Context, arm: Mapping[str, Any], place: Place, where: str) -> Taken:

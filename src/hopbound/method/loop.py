@@ -6,15 +6,18 @@ The manifest has two arms under one condition: ``control`` (``cause: none``) and
 (with a cause). When the candidate fails a contract of ``decision.pass``, the hops of that
 contract's span are compared between the two arms; the hop with the largest shift beyond the
 noise rule is attributed, together with the component whose scheduling governs it (a transfer's
-wait belongs to its consumer), the control the profile declares for that component is applied with
-the cause still present (the ``verify`` arm), and every contract is checked again.
+wait belongs to its consumer), the control the profile declares for that component, or else for
+that hop, is applied with the cause still present (the ``verify`` arm), and every contract is
+checked again. ``verified`` needs every contract to pass and no hop of the whole chain, inside the
+contract's span or not, to be slower than in the control arm; anything else is ``rejected`` with
+the failing item named. A tie for the largest shift attributes nothing.
 
 Noise rule ``range``, declared in the manifest before the data: the contract's statistic is taken
-per repetition; the shift is the difference of the two arms' medians over their repetitions
-(``median_low``: an observed value); it counts only when it exceeds the wider of the two arms'
-run-to-run ranges (max - min) plus the hop's stated error. A smaller shift is not resolvable. At
-least three repetitions per arm, all in one boot. A hop's share of the end-to-end time never
-decides.
+per repetition, in whole nanoseconds (a mean is floored); the shift is the difference of the two
+arms' medians over their repetitions (``median_low``: an observed value); it counts only when it
+exceeds the wider of the two arms' run-to-run ranges (max - min) plus the hop's stated error. A
+smaller shift is not resolvable. At least three repetitions per arm, all in one boot, shown by the
+``boot_id`` of every capture. A hop's share of the end-to-end time never decides.
 
 ``selftest <manifest>`` repeats the loop on a planted cause and checks every loop against what the
 manifest expects: ``verified`` with the known hop or component, and optionally the size of the
@@ -23,9 +26,10 @@ shift within a band; or, for a cause too small to matter, ``no verdict`` with no
 
 from __future__ import annotations
 
+import math
 import statistics
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -58,6 +62,7 @@ from hopbound.method.run import (
     take,
 )
 
+SELF_TEST = "self-test"
 CONTROL, CANDIDATE, VERIFY = "control", "candidate", "verify"
 MIN_REPETITIONS = 3
 VERIFIED, REJECTED, NO_VERDICT = "verified", "rejected", "no verdict"
@@ -130,14 +135,25 @@ def _number(value: Fraction) -> int | float:
     return int(value) if value.denominator == 1 else ceil_float(value)
 
 
-def rank(rows: Rows) -> str | None:
-    """The hop with the largest counted shift; None when no shift is beyond the noise rule."""
+def largest(rows: Rows) -> list[str]:
+    """The hops that share the largest counted shift; none when no shift is beyond the noise
+    rule."""
     counted = [r for r in rows if r["result"] == "counted"]
-    return str(max(counted, key=lambda r: int(r["shift_ns"]))["hop"]) if counted else None
+    top = max((int(r["shift_ns"]) for r in counted), default=0)
+    return [str(r["hop"]) for r in counted if r["shift_ns"] == top]
 
 
-def hops_of(chain: Mapping[str, Any], contract: Mapping[str, Any], branch: str | None) -> list[str]:
-    """The ids of the hops a contract's span covers, in chain order."""
+def rank(rows: Rows) -> str | None:
+    """The hop with the largest counted shift; None when there is none, or a tie."""
+    top = largest(rows)
+    return top[0] if len(top) == 1 else None
+
+
+Places = list[tuple[str, str]]  # hop id and the branch it is measured on
+
+
+def hops_of(chain: Mapping[str, Any], contract: Mapping[str, Any], branch: str | None) -> Places:
+    """The hops a contract's span covers, in chain order."""
     source, target = contract["spans"]
     span = find_span(chain, source, target, branch)
     pairs = span.hops or next(
@@ -145,7 +161,18 @@ def hops_of(chain: Mapping[str, Any], contract: Mapping[str, Any], branch: str |
         for name, path in branches(chain)
         if name == span.branch
     )
-    return [hop for hop, pair in hop_ids(chain).items() if pair in pairs]
+    return [(hop, span.branch) for hop, pair in hop_ids(chain).items() if pair in pairs]
+
+
+def every_hop(chain: Mapping[str, Any], preferred: str) -> Places:
+    """Every hop of the chain, in chain order: on the preferred branch where that has the hop,
+    else on the first branch that does."""
+    paths = {name: {(h.source, h.target) for h in path} for name, path in branches(chain)}
+    names = sorted(paths, key=lambda name: name != preferred)  # stable: the preferred one first
+    return [
+        (hop, next((name for name in names if pair in paths[name]), preferred))
+        for hop, pair in hop_ids(chain).items()
+    ]
 
 
 def component_of(chain: Mapping[str, Any], hop: str | None) -> str | None:
@@ -157,15 +184,20 @@ def component_of(chain: Mapping[str, Any], hop: str | None) -> str | None:
 
 
 def compare(
-    ctx: Context, contract_id: str, control: Sequence[CaptureView], other: Sequence[CaptureView]
+    ctx: Context,
+    contract_id: str,
+    control: Sequence[CaptureView],
+    other: Sequence[CaptureView],
+    whole_chain: bool = False,
 ) -> Rows:
-    """Every hop of the contract's span, control arm against another arm."""
+    """Every hop of the contract's span, or of the whole chain, control arm against another arm,
+    by the contract's statistic."""
     chain = ctx.target.chain or {}
     contract = ctx.plan.contracts.by_id[contract_id]
-    branch = ctx.plan.branch_of.get(contract_id)
     pairs, floor = hop_ids(chain), item_floor(contract)
+    hops = hops_of(chain, contract, ctx.plan.branch_of.get(contract_id))
     rows = []
-    for hop in hops_of(chain, contract, branch):
+    for hop, branch in every_hop(chain, hops[0][1]) if whole_chain else hops:
         span = find_span(chain, *pairs[hop], branch)
         error = Fraction(0)
         series: list[tuple[int, ...]] = []
@@ -173,18 +205,29 @@ def compare(
             found = [sample([one], span) for one in views]
             for one, data in zip(views, found, strict=True):
                 if len(data.values) < floor:
-                    raise _Stop(
+                    raise _TooFew(
                         f"too few items for hop {hop} in {one.name}: {len(data.values)}, "
-                        f"needs {floor}"
+                        f"needs {floor}",
+                        one.arm,
                     )
             error = max(error, *(data.error for data in found))
-            series.append(tuple(round(statistic(d.values, contract["objective"])) for d in found))
+            # whole ns: a mean is sum // n; a quantile and a maximum are observed values already
+            taken = (statistic(d.values, contract["objective"]) for d in found)
+            series.append(tuple(math.floor(value) for value in taken))
         rows.append(shift_row(HopSeries(hop, series[0], series[1], error)))
     return rows
 
 
 class _Stop(Exception):
     """The loop ends with ``no verdict`` for the given reason."""
+
+
+class _TooFew(_Stop):
+    """A hop cannot be compared because one arm has too few items for it."""
+
+    def __init__(self, reason: str, arm: str) -> None:
+        super().__init__(reason)
+        self.arm = arm
 
 
 @dataclass
@@ -227,7 +270,7 @@ class _Loop:
         self.tag = {"loop": number} if number is not None else {}
 
     def measure(self, arm: Mapping[str, Any], control: str | None = None) -> list[Taken]:
-        """Every repetition of one arm, refused if the host rebooted since the first capture."""
+        """Every repetition of one arm, refused unless every capture so far shows one boot."""
         done = []
         for repetition in range(1, int(self.ctx.plan.effective["repetitions"]) + 1):
             place = Place(repetition, self.number, control)
@@ -235,6 +278,8 @@ class _Loop:
             self.result.taken.append(one)
             done.append(one)
             boots = {t.bundle["environment"].get("boot_id") for t in self.result.taken}
+            if not all(boots):
+                raise LoopRefused(f"boot series not proven: no boot_id in {one.view.name}")
             if len(boots) > 1:
                 raise LoopRefused("boot_id changed between arms; the arms are not comparable")
         return done
@@ -253,7 +298,7 @@ class _Loop:
     def attribute(self, contract: str, arms: Mapping[str, Sequence[Taken]], against: str) -> Rows:
         """Compare one arm with the control arm and record it."""
         views = {name: [t.view for t in taken] for name, taken in arms.items()}
-        rows = compare(self.ctx, contract, views[CONTROL], views[against])
+        rows = compare(self.ctx, contract, views[CONTROL], views[against], against == VERIFY)
         attributed = self.result.attributed if against == VERIFY else rank(rows)
         component = component_of(self.ctx.target.chain or {}, attributed)
         self.result.attribution.append(
@@ -291,14 +336,13 @@ class _Loop:
         return contract
 
     def control_for(self, hop: str) -> dict[str, str]:
-        """The control the profile declares for the hop's component, or, for a hop without a
-        component, for the hop itself."""
+        """The control the profile declares for the hop's component, else for the hop itself."""
         component = component_of(self.ctx.target.chain or {}, hop)
-        key, wanted = ("component", component) if component else ("hop", hop)
-        for control in self.ctx.fixture.spec.get("controls", []):
-            if control.get(key) == wanted:
-                named = {"component": component} if component else {}
-                return {"id": str(control["id"]), "hop": hop, **named}
+        named = {"component": component} if component else {}
+        for key, wanted in {**named, "hop": hop}.items():
+            for control in self.ctx.fixture.spec.get("controls", []):
+                if control.get(key) == wanted:
+                    return {"id": str(control["id"]), "hop": hop, **named}
         where = f"{hop}, component {component}" if component else hop
         raise _Stop(f"no declared control for the hop ({where})")
 
@@ -307,25 +351,39 @@ class _Loop:
         result = self.result
         taken = {name: self.measure(self.arms[name]) for name in (CONTROL, CANDIDATE)}
         contract = self.violated(taken)
-        result.attributed = rank(self.attribute(contract, taken, CANDIDATE))
+        rows = self.attribute(contract, taken, CANDIDATE)
+        result.attributed = rank(rows)
         if result.attributed is None:
-            raise _Stop(NOT_RESOLVABLE)
+            tied = largest(rows)
+            raise _Stop(f"tie between hops ({', '.join(tied)})" if tied else NOT_RESOLVABLE)
         control = self.control_for(result.attributed)
         result.controls.append({**self.tag, **control})
         arm = {**self.arms[CANDIDATE], "id": VERIFY}
         taken[VERIFY] = self.measure(arm, control["id"])
-        failing = [_named(r) for r in self.comply(taken[VERIFY]) if r["verdict"] != "pass"]
-        failing += [
-            f"hop {r['hop']}: shift {r['shift_ns']} ns beyond the noise rule ({r['bound_ns']} ns)"
-            for r in self.attribute(contract, taken, VERIFY)
-            if r["result"] == "counted"
-        ]
+        failing = self.failing(contract, taken)
         result.outcome = REJECTED if failing else VERIFIED
         result.reason = (
             "; ".join(failing)
             if failing
             else "every contract passes and no hop shifts beyond the noise rule"
         )
+
+    def failing(self, contract: str, taken: Mapping[str, Sequence[Taken]]) -> list[str]:
+        """What the verify arm fails: the contracts first; the hops only when all of them pass."""
+        named = [_named(r) for r in self.comply(taken[VERIFY]) if r["verdict"] != "pass"]
+        if named:
+            return named
+        try:
+            rows = self.attribute(contract, taken, VERIFY)
+        except _TooFew as few:
+            if few.arm != VERIFY:
+                raise
+            return [str(few)]
+        return [
+            f"hop {r['hop']}: shift {r['shift_ns']} ns beyond the noise rule ({r['bound_ns']} ns)"
+            for r in rows
+            if r["result"] == "counted"
+        ]
 
     def run(self) -> LoopResult:
         """All steps; a step that cannot conclude ends the loop with ``no verdict``."""
@@ -439,8 +497,12 @@ def selftest(
     progress: Callable[[str], None] = lambda _line: None,
 ) -> dict[str, Any]:
     """Repeat the loop ``selftest.count`` times and judge every loop by the manifest's
-    expectation. A loop that breaks off is recorded as not met, and the others still run."""
+    expectation. A loop that breaks off is recorded as not met, and the others still run. The
+    captures and the record are tagged ``self-test`` whatever the manifest declares."""
     check_plan(plan)
+    tags = plan.effective["provenance"]
+    if SELF_TEST not in tags:
+        plan = replace(plan, effective={**plan.effective, "provenance": [*tags, SELF_TEST]})
     ctx = prepare(plan, out, options or RunOptions())
     chain = ctx.target.chain or {}
     expected = expectation(plan, chain)
