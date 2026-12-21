@@ -105,7 +105,7 @@ inside is visible, controlled comparison where it is not.
 ## Principles
 
 - **Contracts drive the measurement.** The use case's end-to-end timing
-  contract, with the conditions it must hold under, is the input; Hopbound
+  contract, with the conditions it must hold under, is the input; HopBound
   checks every run against it, and budgets at each boundary, given or derived
   from measured demand, make it enforceable along the path.
 - **Evidence that does not depend on the system being judged.** A closed or
