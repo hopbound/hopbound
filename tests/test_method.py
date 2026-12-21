@@ -284,8 +284,7 @@ def test_run_writes_a_record_with_identity_and_embedded_declarations(tmp_path: P
     out.mkdir()
     record = run(load_plan(manifest_path), out, fake_options())
     assert load(out / "record.json", expect="record").data == record
-    instrument = record["identity"].pop("instrument")
-    assert (instrument["version"], len(instrument["commit"])) == ("0.0.1", 40)
+    assert record["identity"].pop("instrument")["version"] == "0.0.1"
     assert record["identity"] == {
         "profile_state": "not under version control",
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),

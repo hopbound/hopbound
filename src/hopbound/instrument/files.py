@@ -5,6 +5,9 @@
 Human-written files are YAML, records JSON, events and ledgers JSON Lines whose first line is a
 header carrying ``schema``. Every file is validated against ``hopbound/schemas/<kind>.json``.
 This module is the only place the YAML and JSON Schema libraries are called.
+
+A chain gets one check more, wherever it enters (its own file, or the copy a bundle carries): its
+hops must form paths that branch out only, or the ledger built on it would be wrong.
 """
 
 from __future__ import annotations
@@ -101,6 +104,47 @@ def check(data: Any, kind: str, path: Path, part: str | None = None, where: str 
         raise HopboundFileError(f"{path}{where}: {pointer}: {error.message}")
 
 
+def check_chain(chain: Mapping[str, Any], where: str) -> None:
+    """Refuse a chain whose items cannot be timed hop by hop: a hop declared twice or with an end
+    that is no boundary, a cycle, a join. Branching out is allowed. (The schema refuses a chain
+    without hops.)"""
+    boundaries = {b["id"] for b in chain["boundaries"]}
+    before: dict[str, list[str]] = {}
+    for hop in chain["hops"]:
+        a, b = hop["from"], hop["to"]
+        for end in (a, b):
+            if end not in boundaries:
+                raise HopboundFileError(f"{where}: hop {a} -> {b}: '{end}' is not a boundary")
+        if a in before.setdefault(b, []):
+            raise HopboundFileError(f"{where}: hop {a} -> {b} is declared twice")
+        before[b].append(a)
+    cycle = _cycle(before)
+    if cycle:
+        raise HopboundFileError(f"{where}: the hops form a cycle: {' -> '.join(cycle)}")
+    for boundary, sources in before.items():
+        if len(sources) > 1:
+            raise HopboundFileError(
+                f"{where}: boundary {boundary} has {len(sources)} incoming hops (from "
+                f"{', '.join(sources)}); joins are not supported in chain v0"
+            )
+
+
+def _cycle(before: Mapping[str, list[str]]) -> list[str]:
+    """One cycle in hop order, closed, or nothing. ``before``: boundary -> where its hops start."""
+    left = set(before)
+    while True:  # drop every boundary that is not behind a cycle
+        done = {b for b in left if not left.intersection(before[b])}
+        if not done:
+            break
+        left -= done
+    if not left:
+        return []
+    walk = [min(left)]
+    while walk[-1] not in walk[:-1]:  # backwards; every boundary left has a predecessor left
+        walk.append(min(left.intersection(before[walk[-1]])))
+    return walk[walk.index(walk[-1]) :][::-1]
+
+
 def parse_yaml(text: str, path: Path) -> object:
     """Parse YAML with the safe loader only."""
     try:
@@ -150,6 +194,9 @@ def load(path: Path, expect: str | None = None) -> Document:
     if kind in LINE_KINDS:
         raise HopboundFileError(f"{path}: {kind} files are JSON Lines (.jsonl)")
     check(data, kind, path)
+    chain = data if kind == "chain" else data.get("chain") if kind == "bundle" else None
+    if chain is not None:
+        check_chain(chain, f"{path}: chain" if kind == "bundle" else str(path))
     return Document(path, kind, data)
 
 

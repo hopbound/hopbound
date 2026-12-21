@@ -27,7 +27,7 @@ from test_method import fake_options, fake_profile, manifest
 def git(repo: Path, *args: str) -> str:
     """git in a throwaway repository, whatever repository a hook around this test works on."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/none"]
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     return subprocess.run(  # noqa: S603 -- DEV-001
         ["git", *who, *args],  # noqa: S607 -- DEV-002
         cwd=repo,
