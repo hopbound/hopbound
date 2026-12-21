@@ -9,11 +9,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -173,6 +175,8 @@ class FakeDocker:
     dies: str = ""  # a container that ends as soon as it is started
     limits: dict[str, str] = field(default_factory=lambda: {"period": "100000", "quota": "max"})
     ignores_updates: bool = False
+    hangs: tuple[str, ...] = ()  # a command, by its first words and last one, that times out
+    converter_exit: int = 0
 
     def ran(self, *words: str) -> list[list[str]]:
         """The recorded commands that begin with these words."""
@@ -215,7 +219,7 @@ class FakeDocker:
     def _update(self, argv: list[str]) -> str:
         """As the kernel shows it: docker rounds a budget up to whole 10 ms per second."""
         given = dict(zip(argv[2:-1:2], argv[3:-1:2], strict=True))
-        if "--cpuset-cpus" in given:
+        if "--cpuset-cpus" in given and not self.ignores_updates:
             path = self.group(argv[-1]) / "cpuset.cpus.effective"
             path.write_text(given["--cpuset-cpus"] + "\n", encoding="utf-8")
         if "--cpu-quota" in given and not self.ignores_updates:
@@ -236,11 +240,13 @@ class FakeDocker:
     def _inspect(self, argv: list[str]) -> str:
         if argv[-2] == "{{.State.Pid}}":
             return str(self.pid(argv[-1]))
+        if argv[-2] == "{{.State.ExitCode}}":
+            return str(self.exit_codes.get(argv[-1], 0))
         return f"id-of-{argv[-1]}"
 
     def _run(self, argv: list[str]) -> str:
         if self.converts:
-            (self.run_dir / "ros2.jsonl").write_text("{}\n", encoding="utf-8")
+            (self.run_dir / Path(argv[-1]).name).write_text("{}\n", encoding="utf-8")
         return ""
 
     def _remove(self, argv: list[str]) -> str:
@@ -251,6 +257,9 @@ class FakeDocker:
     def __call__(self, argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
         argv = list(argv)
         self.calls.append(argv)
+        if self.hangs and argv[1] == self.hangs[0] and argv[-1] == self.hangs[1]:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        converting = argv[:2] == ["docker", "run"] and "-d" not in argv
         answers: list[tuple[list[str], Any]] = [
             (["docker", "ps", "--all"], lambda a: "\n".join(sorted(self.up))),
             (["docker", "ps"], lambda a: "\n".join(n for n, up in self.up.items() if up)),
@@ -266,7 +275,8 @@ class FakeDocker:
             (["git"], lambda a: "0123abc"),
         ]
         answer = next(f for words, f in answers if argv[: len(words)] == words)
-        return subprocess.CompletedProcess(argv, 0, answer(argv) + "\n", "")
+        code = self.converter_exit if converting else 0
+        return subprocess.CompletedProcess(argv, code, answer(argv) + "\n", "")
 
 
 def ctx(tmp_path: Path, env: dict[str, str] | None = None, **fake: Any) -> tuple[Any, FakeDocker]:
@@ -431,7 +441,12 @@ def test_stop_ends_producers_first_and_the_session_last_then_converts_once(tmp_p
     assert said.startswith("said by hb-asp-camera")
     assert not (c.run_dir / "lttng-home").exists()
     (conv,) = [a for a in docker.ran("docker", "run") if "-d" not in a]
-    assert conv[-3:] == ["/hb/ctf2jsonl.py", "/hb-run/ctf/arm-stop-chain", "/hb-run/ros2.jsonl"]
+    assert conv[-3:] == [
+        "/hb/ctf2jsonl.py",
+        "/hb-run/ctf/arm-stop-chain",
+        "/hb-run/ros2.jsonl.part",
+    ]
+    assert [f.name for f in c.run_dir.glob("ros2.jsonl*")] == ["ros2.jsonl"]
     assert f"{TIP.CONVERTER.parent}:/hb:ro" in conv
     assert TIP.verb_stop(c, [])["converted"] is False
     assert len(docker.ran("docker", "kill")) == 4
@@ -465,9 +480,98 @@ def test_stop_without_a_trace_is_ok_and_converts_nothing(tmp_path: Path) -> None
 
 
 def test_stop_reports_a_converter_failure(tmp_path: Path) -> None:
-    c, _ = ctx(tmp_path, converts=False)
+    c, _ = started(tmp_path, converts=False)  # the fake converter exits 0 and writes no file
+    with pytest.raises(TIP.VerbError, match="converter exit 0"):
+        TIP.verb_stop(c, [])
+
+
+NAMES = ["hb-asp-camera", "hb-asp-decision", "hb-asp-detector", "hb-asp-trace"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_stop_refuses_a_deployment_that_did_not_live_until_then(tmp_path: Path, name: str) -> None:
+    """A node that dies in the window leaves enough items to pass a contract: only stop sees it."""
+    c, docker = started(tmp_path / "ended", exit_codes={name: 137})
+    docker.up[name] = False
+    with pytest.raises(TIP.VerbError, match=f"before stop: .*'{name}': 'exit code 137'"):
+        TIP.verb_stop(c, [])
+    assert docker.up == {}
+    assert docker.ran("docker", "kill") == []  # found before anything was interrupted
+    assert TIP.verb_collect(c, [])["files"] == []
+    c, docker = started(tmp_path / "gone")
+    del docker.up[name]
+    with pytest.raises(TIP.VerbError, match=f"before stop: .*'{name}': 'gone'"):
+        TIP.verb_stop(c, [])
+    assert docker.up == {}
+
+
+def test_stop_refuses_when_nothing_of_the_deployment_is_left(tmp_path: Path) -> None:
+    c, docker = started(tmp_path)
+    docker.up.clear()
+    with pytest.raises(TIP.VerbError, match="'hb-asp-trace': 'gone'"):
+        TIP.verb_stop(c, [])
+
+
+def test_a_trace_without_a_session_listing_is_refused(tmp_path: Path) -> None:
+    """Whoever ended the session: a trace nobody counted the losses of is not whole."""
+    c, _ = ctx(tmp_path)
+    (c.run_dir / "ctf" / "arm-stop-chain").mkdir(parents=True)
+    with pytest.raises(TIP.VerbError, match="not whole: discarded events None"):
+        TIP.verb_stop(c, [])
+
+
+@pytest.mark.parametrize(
+    "hangs",
+    [
+        ("wait", "hb-asp-detector"),
+        ("kill", "hb-asp-decision"),
+        ("wait", "hb-asp-trace"),
+        ("logs", "hb-asp-camera"),
+        ("logs", "hb-asp-worker"),
+    ],
+    ids=" ".join,
+)
+def test_whatever_fails_while_stopping_every_container_is_removed(
+    tmp_path: Path, hangs: tuple[str, str]
+) -> None:
+    c, docker = started(tmp_path)
+    TIP.verb_inject(c, ["decision", "rt-neighbour"])
+    docker.hangs = hangs
+    with pytest.raises(TIP.VerbError, match=f"TimeoutExpired: .*{hangs[1]}"):
+        TIP.verb_stop(c, [])
+    assert docker.up == {}
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"discarded": "3"},
+        {"exit_codes": {"hb-asp-detector": 139}},
+        {"converter_exit": 1},  # it wrote part of the file before it failed
+        {"hangs": ("wait", "hb-asp-camera")},
+    ],
+    ids=lambda fault: next(iter(fault)),
+)
+def test_a_refused_trace_stays_refused_until_the_next_start(
+    tmp_path: Path, fault: dict[str, Any]
+) -> None:
+    c, docker = started(tmp_path, **fault)
+    said = []
+    for _ in range(3):
+        with pytest.raises(TIP.VerbError) as caught:
+            TIP.verb_stop(c, [])
+        said.append(str(caught.value))
+        assert TIP.verb_collect(c, [])["files"] == []
+        docker.discarded, docker.exit_codes, docker.converter_exit, docker.hangs = "0", {}, 0, ()
+    assert said[0]
+    assert len(set(said)) == 1
+    TIP.verb_reset(c, [])
+    with pytest.raises(TIP.VerbError):
+        TIP.verb_stop(c, [])  # reset removes containers; it does not make the trace good
+    shutil.rmtree(c.run_dir / "ctf")
     TIP.verb_start(c, [])
-    assert TIP.verb_stop(c, [])["status"] == "error"  # the fake converter writes no file
+    assert TIP.verb_stop(c, [])["converted"] is True
+    assert TIP.verb_stop(c, [])["note"] == "already converted"
 
 
 def test_status_needs_every_container_and_collect_hashes_the_probe_file(tmp_path: Path) -> None:
@@ -576,9 +680,12 @@ def test_the_worker_runs_on_the_decision_cpu_and_the_control_moves_the_node(
     with pytest.raises(TIP.VerbError, match="already injected"):
         TIP.verb_inject(c, ["decision", "rt-neighbour"])
     moved = TIP.verb_apply(c, ["isolate-decision"])["observed"]
+    kernel = docker.group("hb-asp-decision") / "cpuset.cpus.effective"
     assert moved == {"decision.cpus": "3"}  # another core: neither CPU 5 nor its sibling 4
+    assert kernel.read_text(encoding="utf-8").strip() == "3"
     assert "hb-asp-worker" in TIP.containers(c)  # the cause stays
     assert TIP.verb_revert(c, ["isolate-decision"])["observed"] == {"decision.cpus": "5"}
+    assert kernel.read_text(encoding="utf-8").strip() == "5"  # by the kernel, not the verb's word
     assert not any("hb-asp-worker" in u for u in docker.ran("docker", "update"))
     TIP.verb_revert(c, ["decision", "rt-neighbour"])
     assert "hb-asp-worker" not in docker.up
@@ -688,3 +795,51 @@ def test_the_burst_worker_refuses_to_take_a_cpu_for_good() -> None:
     assert BURST.refusal(busy, period, life, 1) is None
     assert busy / period < 0.5
     assert 100 % period and period % 5
+
+
+def test_a_control_that_does_not_move_the_node_is_an_error(tmp_path: Path) -> None:
+    c, docker = started(tmp_path)
+    docker.ignores_updates = True
+    with pytest.raises(TIP.VerbError, match="on CPUs 5, not on 3"):
+        TIP.verb_apply(c, ["isolate-decision"])
+    docker.ignores_updates = False
+    TIP.verb_apply(c, ["isolate-decision"])
+    docker.ignores_updates = True
+    with pytest.raises(TIP.VerbError, match="on CPUs 3, not on 5"):
+        TIP.verb_revert(c, ["isolate-decision"])
+
+
+def test_the_burst_worker_is_real_time_sleeps_between_bursts_and_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worker's own loop on a fake clock that advances 0.1 ms at every reading."""
+    busy_ms, period_ms, life_s = map(int, TIP.WORKER_BURST)
+    now, slept = [0], []
+    asked: list[tuple[int, int, int, int]] = []
+
+    def clock() -> int:
+        now[0] += 100_000
+        assert now[0] < 2 * life_s * 10**9, "the worker does not end"
+        return now[0]
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += round(seconds * 1e9)
+
+    def set_policy(pid: int, policy: int, param: os.sched_param) -> None:
+        asked.append((pid, policy, param.sched_priority, now[0]))
+
+    system = SimpleNamespace(
+        SCHED_FIFO=os.SCHED_FIFO,
+        sched_param=os.sched_param,
+        sched_getaffinity=lambda _pid: {5},
+        sched_setscheduler=set_policy,
+    )
+    monkeypatch.setattr(BURST, "time", SimpleNamespace(monotonic_ns=clock, sleep=sleep))
+    monkeypatch.setattr(BURST, "os", system)
+    assert BURST.main(list(TIP.WORKER_BURST)) == 0
+    assert asked == [(0, os.SCHED_FIFO, 1, 0)]  # once, itself, priority 1, before the first burst
+    assert life_s <= now[0] / 1e9 <= life_s + 2 * period_ms / 1000
+    assert len(slept) == pytest.approx(life_s * 1000 / period_ms, abs=1)
+    assert min(slept) * 1000 == pytest.approx(period_ms - busy_ms, abs=0.5)
+    assert 1 - sum(slept) / (now[0] / 1e9) == pytest.approx(busy_ms / period_ms, abs=0.01)

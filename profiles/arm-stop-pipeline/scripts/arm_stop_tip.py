@@ -80,6 +80,8 @@ SETTLE_S = 2.0  # discovery between the nodes, before `start` returns
 DRAIN_S = 0.5  # after the camera ends, for its last items to pass the chain
 POLL_S = 0.1
 STATE_FILE = "arm-stop-state.json"
+DEPLOYMENT_FILE = "arm-stop-deployment.json"  # what was started, or why stop refused its trace
+PART_FILE = f"{PROBE_FILE}.part"  # a conversion that is not complete
 WORKER = f"{PREFIX}worker"  # the real-time neighbour
 WORKER_BURST = ("15", "37", "120")  # busy ms, period ms, life s
 LOAD = f"{PREFIX}load-"
@@ -162,6 +164,14 @@ def call(argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str
 
 class VerbError(Exception):
     """A verb that cannot complete; reported as ``{"status": "error"}``."""
+
+
+FAILURES = (VerbError, OSError, ValueError, KeyError, subprocess.TimeoutExpired)
+
+
+def said(exc: BaseException) -> str:
+    """A failure in words."""
+    return str(exc) if isinstance(exc, VerbError) else f"{type(exc).__name__}: {exc}"
 
 
 @dataclass(frozen=True)
@@ -375,6 +385,19 @@ def verb_describe(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def read_json(ctx: Context, name: str) -> dict[str, Any]:
+    """What the verbs keep in a file of the run directory; empty when there is none."""
+    path = ctx.run_dir / name
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json(ctx: Context, name: str, data: Mapping[str, Any]) -> None:
+    """Keep it for the next verb."""
+    text = json.dumps(dict(data), sort_keys=True) + "\n"
+    (ctx.run_dir / name).write_text(text, encoding="utf-8")
+
+
 def common_options(ctx: Context, target: Path) -> list[str]:
     """What every container of the deployment is started with: rights, identity, environment and
     mounts, as in the target's own container."""
@@ -431,8 +454,9 @@ def verb_start(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
     for name in (TRACE_DIR, HOME_DIR):  # of an earlier start in the same run directory
         shutil.rmtree(ctx.run_dir / name, ignore_errors=True)
         (ctx.run_dir / name).mkdir(parents=True)
-    for name in (PROBE_FILE, READY_FILE, SESSION_FILE, STATE_FILE):
+    for name in (PROBE_FILE, PART_FILE, READY_FILE, SESSION_FILE, STATE_FILE):
         (ctx.run_dir / name).unlink(missing_ok=True)
+    write_json(ctx, DEPLOYMENT_FILE, {"started": list(DEPLOYED)})
     common = common_options(ctx, ctx.target)
     start_trace(ctx, common)
     period = {CAMERA: (str(camera_ms),), DECISION: (str(decision_ms),)}
@@ -451,7 +475,8 @@ def verb_start(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
 
 
 def convert(ctx: Context) -> dict[str, Any]:
-    """Convert the run's trace to the probe file in a fresh container."""
+    """Convert the run's trace to the probe file in a fresh container. The file gets its name only
+    once it is complete."""
     run_dir = ctx.run_dir.resolve()
     trace = run_dir / TRACE_DIR / SESSION
     if not trace.is_dir():
@@ -459,6 +484,8 @@ def convert(ctx: Context) -> dict[str, Any]:
     probe = run_dir / PROBE_FILE
     if probe.is_file():
         return {"status": "ok", "converted": False, "note": "already converted"}
+    part = run_dir / PART_FILE
+    part.unlink(missing_ok=True)
     done = ctx.docker(
         "run",
         "--rm",
@@ -474,15 +501,13 @@ def convert(ctx: Context) -> dict[str, Any]:
         "python3",
         f"{CONVERTER_MOUNT}/{CONVERTER.name}",
         f"{RUN_MOUNT}/{TRACE_DIR}/{SESSION}",
-        f"{RUN_MOUNT}/{PROBE_FILE}",
+        f"{RUN_MOUNT}/{PART_FILE}",
         timeout=CONVERT_TIMEOUT_S,
     )
     (run_dir / "ctf2jsonl.log").write_text(done.stdout + done.stderr, encoding="utf-8")
-    if done.returncode != 0 or not probe.is_file():
-        return {
-            "status": "error",
-            "error": f"converter exit {done.returncode}: {done.stderr[-400:]}",
-        }
+    if done.returncode != 0 or not part.is_file():
+        raise VerbError(f"converter exit {done.returncode}: {done.stderr[-400:]}")
+    part.replace(probe)
     return {"status": "ok", "converted": True}
 
 
@@ -499,11 +524,13 @@ def interrupt(ctx: Context, container: str) -> int:
 
 
 def remove(ctx: Context, names: Sequence[str]) -> None:
-    """Remove containers, keeping what each printed."""
-    for name in names:
-        (ctx.run_dir / f"{name}.log").write_text(logs(ctx, name), encoding="utf-8")
-    if names:
-        ctx.must("rm", "-f", *names)
+    """Remove containers, keeping what each printed; removed even if that cannot be read."""
+    try:
+        for name in names:
+            (ctx.run_dir / f"{name}.log").write_text(logs(ctx, name), encoding="utf-8")
+    finally:
+        if names:
+            ctx.must("rm", "-f", *names)
 
 
 def remove_all(ctx: Context) -> list[str]:
@@ -522,11 +549,28 @@ def lost_events(ctx: Context) -> int | None:
     return sum(map(int, counts)) if counts else None
 
 
-def verb_stop(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
-    """End every load and cause, the nodes, then the session; remove the containers, then convert;
-    idempotent."""
-    del args
-    remove(ctx, [n for n in containers(ctx, stopped=True) if n not in DEPLOYED])
+def dead(ctx: Context, started: Sequence[str]) -> dict[str, str]:
+    """The containers of the deployment that no longer run, each with how it ended. Those that
+    exist belong to it whichever run directory started them."""
+    up, present = containers(ctx), containers(ctx, stopped=True)
+    code = ("inspect", "--format", "{{.State.ExitCode}}")
+    return {
+        name: f"exit code {ctx.must(*code, name)}" if name in present else "gone"
+        for name in DEPLOYED
+        if name not in up and (name in started or name in present)
+    }
+
+
+def wind_down(ctx: Context) -> None:
+    """End every load and cause, the nodes in chain order, then the session. Refuse a trace that
+    was refused before, and one whose deployment did not live until now."""
+    record = read_json(ctx, DEPLOYMENT_FILE)
+    if "refused" in record:
+        raise VerbError(record["refused"])
+    ended_early = dead(ctx, record.get("started", ()))
+    if ended_early:
+        raise VerbError(f"the deployment ended before stop: {ended_early}")
+    remove(ctx, [n for n in containers(ctx) if n not in DEPLOYED])
     up = containers(ctx)
     ended = {}
     for node in CHAIN:
@@ -535,13 +579,34 @@ def verb_stop(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
             ctx.sleep(DRAIN_S if node == CAMERA else 0)
     if TRACE in up:
         ended[TRACE] = interrupt(ctx, TRACE)
-    remove_all(ctx)
     failed = {name: code for name, code in ended.items() if code != 0}
     if failed:
         raise VerbError(f"ended with an error: {failed}")
-    if TRACE in ended and lost_events(ctx) != 0:
+    session = TRACE in up or (ctx.run_dir / TRACE_DIR / SESSION).is_dir()
+    if session and lost_events(ctx) != 0:
         raise VerbError(f"the trace is not whole: discarded events {lost_events(ctx)}")
-    return {**convert(ctx), "state": {"running": False}}
+
+
+def verb_stop(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
+    """End the deployment and convert its trace; idempotent. Whatever fails, every container is
+    removed first. A trace refused once stays refused until the next ``start``."""
+    del args
+    errors: list[str] = []
+    result: dict[str, Any] = {}
+    for step in (wind_down, remove_all, convert):
+        if step is convert and errors:
+            break
+        try:
+            done = step(ctx)
+        except FAILURES as exc:
+            errors.append(said(exc))
+        else:
+            result = done if isinstance(done, dict) else {}
+    if errors:
+        write_json(ctx, DEPLOYMENT_FILE, {"refused": "; ".join(errors)})
+        raise VerbError("; ".join(errors))
+    (ctx.run_dir / DEPLOYMENT_FILE).unlink(missing_ok=True)
+    return {**result, "state": {"running": False}}
 
 
 def cpu_stat(ctx: Context, container: str) -> dict[str, int]:
@@ -597,19 +662,6 @@ def verb_status(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
     return {"status": "ok", "running": whole, "state": state, "parts": parts(ctx, up)}
 
 
-def read_state(ctx: Context) -> dict[str, str]:
-    """What the verbs remember of this start: the quota levels."""
-    path = ctx.run_dir / STATE_FILE
-    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    return data if isinstance(data, dict) else {}
-
-
-def write_state(ctx: Context, state: Mapping[str, str]) -> None:
-    """Keep it in the run directory."""
-    text = json.dumps(dict(state), sort_keys=True) + "\n"
-    (ctx.run_dir / STATE_FILE).write_text(text, encoding="utf-8")
-
-
 def need_running(ctx: Context) -> None:
     """Refuse to act on a target that does not run."""
     if not running(ctx):
@@ -633,7 +685,10 @@ def set_quota(ctx: Context, level: str) -> dict[str, str]:
 def pin_decision(ctx: Context, cpu: int) -> dict[str, str]:
     """Move the decision node to one CPU; return where the kernel lets it run."""
     ctx.must("update", "--cpuset-cpus", str(cpu), DECISION.container)
-    return {"decision.cpus": cgroup_file(ctx, DECISION.container, "cpuset.cpus.effective")}
+    now = cgroup_file(ctx, DECISION.container, "cpuset.cpus.effective")
+    if cpu_set(now) != {cpu}:
+        raise VerbError(f"the decision node is on CPUs {now}, not on {cpu}")
+    return {"decision.cpus": now}
 
 
 def plant_worker(ctx: Context) -> dict[str, str]:
@@ -687,7 +742,7 @@ def verb_inject(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
         case ["detector", "cpu-quota", *rest] if not rest or rest in (["cut"], ["slight"]):
             level = rest[0] if rest else "cut"
             observed = set_quota(ctx, level)
-            write_state(ctx, {"quota": level})
+            write_json(ctx, STATE_FILE, {"quota": level})
             return {"status": "ok", "observed": observed}
     raise VerbError("usage: inject detector cpu-quota [cut|slight] | inject decision rt-neighbour")
 
@@ -710,12 +765,12 @@ def verb_revert(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
     need_running(ctx)
     match list(args):
         case ["detector", "cpu-quota"]:
-            write_state(ctx, {})
+            write_json(ctx, STATE_FILE, {})
             observed = set_quota(ctx, LIFTED)
         case ["decision", "rt-neighbour"]:
             observed = remove_worker(ctx)
         case ["detector-cpu-restore"]:
-            observed = set_quota(ctx, read_state(ctx).get("quota", LIFTED))
+            observed = set_quota(ctx, read_json(ctx, STATE_FILE).get("quota", LIFTED))
         case ["isolate-decision"]:
             observed = pin_decision(ctx, placement(ctx).decision)
         case _:
@@ -760,10 +815,8 @@ def main(verb: str, args: Sequence[str], ctx: Context | None = None) -> int:
     """Run one verb; print its JSON result; exit 0 only on ``status: ok``."""
     try:
         result = HANDLERS[verb](ctx or Context.from_environment(), args)
-    except VerbError as exc:
-        result = {"status": "error", "error": str(exc)}
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-        result = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    except FAILURES as exc:
+        result = {"status": "error", "error": said(exc)}
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "ok" else 1
 
