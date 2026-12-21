@@ -39,7 +39,8 @@ from hopbound.instrument.capture import (
 from hopbound.instrument.comply import CaptureView, comply, view, write_compliance
 from hopbound.instrument.decode import sha256_file, write_outputs
 from hopbound.instrument.files import HopboundFileError, check, dump_json, load
-from hopbound.method.plan import Plan, PlanError, arm_loads, load_port, profile_sha256
+from hopbound.method.identity import instrument_identity, profile_identity
+from hopbound.method.plan import Plan, PlanError, arm_loads, load_port
 
 RUN_REASON = "run only profiles; loop attributes, controls and verifies"
 CONFORMANCE_LEVEL = "Reported"
@@ -50,11 +51,12 @@ POSITIVITY_SHARE = 0.5  # an aggressor counts as running at half its nominal CPU
 
 @dataclass
 class RunOptions:
-    """Seams for tests; defaults read the host."""
+    """Seams for tests (defaults read the host), and whether an uncommitted profile may run."""
 
     seams: Seams = field(default_factory=Seams)
     environment: Callable[[], dict[str, Any]] = read_environment
     created: str | None = None
+    uncommitted: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,7 +70,7 @@ class Context:
     port: Mapping[str, Any]
     describe: Mapping[str, Any]
     environment: Mapping[str, Any]
-    identity: Mapping[str, str]
+    identity: Mapping[str, Any]
     out: Path
 
 
@@ -135,7 +137,8 @@ def prepare(plan: Plan, out: Path, options: RunOptions) -> Context:
     identity = {
         "manifest_sha256": sha256_file(plan.path),
         "chain_sha256": sha256_file(plan.chain),
-        "profile_sha256": profile_sha256(plan.profile),
+        **profile_identity(plan.profile, options.uncommitted),
+        "instrument": instrument_identity(),
     }
     describe = (
         fixture.run("describe", (), out / "describe").data if fixture.offers("describe") else {}

@@ -14,7 +14,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,9 +37,22 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def profile_sha256(profile: Path) -> str:
-    """SHA-256 over every regular file under the profile, sorted by POSIX relative path, as lines
-    ``<relpath>\\0<sha256 of file>\\n``. A symlink anywhere under the profile is refused."""
-    entries: list[tuple[str, str]] = []
+    """The profile hash of a record without a ``profile_state``: every regular file on disk."""
+    files = regular_files(profile)
+    return hash_entries(
+        (p.relative_to(profile).as_posix(), sha256_bytes(p.read_bytes())) for p in files
+    )
+
+
+def hash_entries(entries: Iterable[tuple[str, str]]) -> str:
+    """SHA-256 over files sorted by POSIX relative path, as lines ``<relpath>\\0<sha256 of
+    file>\\n``."""
+    lines = "".join(f"{rel}\0{digest}\n" for rel, digest in sorted(entries))
+    return sha256_bytes(lines.encode("utf-8", "surrogateescape"))
+
+
+def regular_files(profile: Path) -> Iterator[Path]:
+    """Every regular file under a directory. A symlink anywhere under it is refused."""
     for root, dirs, files in os.walk(profile, followlinks=False):
         for name in [*dirs, *files]:
             path = Path(root) / name
@@ -49,9 +62,7 @@ def profile_sha256(profile: Path) -> str:
             path = Path(root) / name
             if not path.is_file():
                 raise PlanError(f"{path}: not a regular file; refused")
-            entries.append((path.relative_to(profile).as_posix(), sha256_bytes(path.read_bytes())))
-    lines = "".join(f"{rel}\0{digest}\n" for rel, digest in sorted(entries))
-    return sha256_bytes(lines.encode("utf-8"))
+            yield path
 
 
 def _defaults(manifest: Mapping[str, Any]) -> dict[str, Any]:

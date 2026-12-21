@@ -137,6 +137,26 @@ def test_a_control_that_empties_one_hop_is_rejected(
     }
 
 
+def test_a_control_arm_without_items_for_a_hop_outside_the_span_gives_no_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The contract ends before the tail; the control arm has no item through the tail."""
+    prof = profile(tmp_path)
+    edit(prof / "contracts.yaml", span_without_the_tail)
+
+    def cut(rows: Rows) -> Rows:
+        whole = ("end_to_end_ns", "end_to_end_error_ns")
+        kept = [{k: v for k, v in r.items() if k not in whole} for r in rows]
+        return tuple({**r, "hops": r["hops"][:2]} for r in kept)
+
+    take = with_rows(fake_take(steady(SLOW_STAGE)), "control", cut)
+    record = run_loop(tmp_path, prof, monkeypatch, take)
+    assert record["verification"] == {
+        "outcome": "no verdict",
+        "reason": "too few items for hop tail in control r1: 0, needs 1",
+    }
+
+
 def test_every_revert_is_attempted_and_the_first_error_is_raised(tmp_path: Path) -> None:
     prof = acting_profile(tmp_path)
     script = prof / "scripts" / "revert"

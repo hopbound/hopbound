@@ -19,8 +19,9 @@ from hopbound.instrument.capture import Options, Target, capture, finalized_by_s
 from hopbound.instrument.decode import write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
 from hopbound.method.loop import VERIFIED, loop, selftest
+from hopbound.method.identity import content_sha256
 from hopbound.method.plan import load_plan, profile_sha256
-from hopbound.method.run import run
+from hopbound.method.run import RunOptions, run
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -46,6 +47,11 @@ DEFAULT_RUNS_DIR = "hopbound-runs"
 RUNS_HELP = (
     "where a run directory is created when --out is absent "
     f"(default: ${RUNS_DIR_ENV}, else {DEFAULT_RUNS_DIR}/)"
+)
+
+UNCOMMITTED_HELP = (
+    "run a profile that is not as committed, for development; the record names the files and "
+    "is no evidence"
 )
 
 
@@ -184,7 +190,11 @@ def _comply(args: argparse.Namespace) -> int:
     criteria = manifest.get("decision", {}).get("pass", [])
     branch_of = {p["contract"]: p["branch"] for p in criteria if "branch" in p}
     rows = comply.comply(contracts, chain, views, branch_of)
-    if args.contracts or profile_sha256(profile) != record["identity"]["profile_sha256"]:
+    identity = record["identity"]
+    rule = (
+        content_sha256 if "profile_state" in identity else profile_sha256
+    )  # the rule it was made by
+    if args.contracts or rule(profile) != identity["profile_sha256"]:
         print("note: these contracts were not part of the profile as it was when the run was made")
     _print_rows(rows)
     print(f"compliance: {comply.write_compliance(contracts, rows, path.parent)}")
@@ -199,7 +209,7 @@ def _print_rows(rows: list[dict[str, Any]]) -> None:
 def _run(args: argparse.Namespace) -> int:
     plan = load_plan(Path(args.manifest))
     out = fresh_dir(Path(args.out) if args.out else default_run_dir("run", args.runs_dir))
-    record = run(plan, out)
+    record = run(plan, out, RunOptions(uncommitted=args.uncommitted))
     for entry in record["captures"]:
         reasons = "; ".join(entry["calibration"]["reasons"])
         print(
@@ -215,7 +225,7 @@ def _loop(args: argparse.Namespace) -> int:
     """A finished loop exits 0 whatever its verdict: ``no verdict`` is an answer too."""
     plan = load_plan(Path(args.manifest))
     out = fresh_dir(Path(args.out) if args.out else default_run_dir("loop", args.runs_dir))
-    record = loop(plan, out)
+    record = loop(plan, out, RunOptions(uncommitted=args.uncommitted))
     _print_rows(record["compliance"])
     for found in record["attribution"]:
         print(f"{found['compared']} against control, attributed: {found['attributed']}")
@@ -239,7 +249,8 @@ def _print_verification(record: dict[str, Any], out: Path) -> None:
 def _selftest(args: argparse.Namespace) -> int:
     plan = load_plan(Path(args.manifest))
     out = fresh_dir(Path(args.out) if args.out else default_run_dir("selftest", args.runs_dir))
-    record = selftest(plan, out, progress=lambda line: print(line, flush=True))
+    options = RunOptions(uncommitted=args.uncommitted)
+    record = selftest(plan, out, options, progress=lambda line: print(line, flush=True))
     _print_verification(record, out)
     return 0 if record["verification"]["outcome"] == VERIFIED else 1
 
@@ -302,6 +313,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     runner.add_argument("manifest")
     runner.add_argument("--out", help="run directory (created; refused if not empty)")
     runner.add_argument("--runs-dir", help=RUNS_HELP)
+    runner.add_argument("--uncommitted", action="store_true", help=UNCOMMITTED_HELP)
     handlers["run"] = _run
 
     for verb, handler, about in (
@@ -312,6 +324,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
         method.add_argument("manifest")
         method.add_argument("--out", help="run directory (created; refused if not empty)")
         method.add_argument("--runs-dir", help=RUNS_HELP)
+        method.add_argument("--uncommitted", action="store_true", help=UNCOMMITTED_HELP)
         handlers[verb] = handler
 
     mask = verbs.add_parser(
