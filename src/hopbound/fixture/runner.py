@@ -51,10 +51,15 @@ class ActionResult:
         return self.returncode == 0 and self.data.get("status") == "ok"
 
 
-def says_running(status: Mapping[str, Any]) -> bool | None:
-    """What a ``status`` result reports about the target; None when it does not say."""
-    running = status.get("running")
-    return running if isinstance(running, bool) else None
+def says_running(status: Mapping[str, Any]) -> bool | str | None:
+    """What a ``status`` result reports about the target: None when it has no ``running``, and
+    what is wrong with it when that is neither true nor false."""
+    if "running" not in status:
+        return None
+    running = status["running"]
+    if isinstance(running, bool):
+        return running
+    return f"the fixture's status reports running: {json.dumps(running)}, neither true nor false"
 
 
 @dataclass(frozen=True)

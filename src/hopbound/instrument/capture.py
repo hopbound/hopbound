@@ -16,7 +16,8 @@ armed, and the fallback and its reason are calibration reasons (verdict at best 
 
 A target that stopped running is not measured. When ``Options.running`` can tell, it is asked
 right before the window (not running: refused) and right after it, before ``after`` (not running:
-verdict ``fail``).
+verdict ``fail``). An answer that is neither yes nor no counts as not running, with what is wrong
+as the reason. When asking after the window fails, ``after`` still runs before the error is raised.
 
 Clock pairs: a non-reference clock is paired through a probe of source ``pairs`` in a domain on
 that clock. The pairs obtained before and after the window are written into ``raw/`` (one JSON
@@ -28,6 +29,7 @@ clock reader are parameters.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import os
 import shutil
@@ -179,7 +181,7 @@ class Observation:
     fixture_actions: list[dict[str, Any]] = field(default_factory=list)
     tags: Sequence[str] = DEFAULT_TAGS
     created: str | None = None
-    stopped: bool = False  # the target was seen not running right after the window
+    stopped: str | None = None  # why the target does not count as running after the window
 
 
 VERDICT_FIELDS = ("boot_id", "kernel", "governor", "smt")
@@ -326,7 +328,7 @@ def assemble(
             }
         )
     no_pairs: list[str] = []
-    failures = [STOPPED] if obs.stopped else []
+    failures = [obs.stopped] if obs.stopped else []
     if chain is not None:
         decoded = decode(out, bundle, res_ref)
         counts = {
@@ -416,13 +418,33 @@ class Target:
 @dataclass
 class Options:
     """Fixture actions inside and right after the window, whether the target runs (None: it does
-    not say), seams and provenance tags."""
+    not say; a text: its answer is unusable, and why), seams and provenance tags."""
 
     during: Hook | None = None
     after: Hook | None = None
-    running: Callable[[], bool | None] = lambda: None
+    running: Callable[[], bool | str | None] = lambda: None
     seams: Seams = field(default_factory=Seams)
     tags: Sequence[str] = DEFAULT_TAGS
+
+
+def _down(answer: bool | str | None, words: str) -> str | None:
+    """Why the target does not count as running; None when it does, or does not say."""
+    if isinstance(answer, str):
+        return answer
+    return words if answer is False else None
+
+
+def _end(options: Options) -> tuple[str | None, list[dict[str, Any]]]:
+    """Right after the window: ask whether the target still runs, then the ``after`` hook, which
+    runs even when asking fails; that first error is then the one raised."""
+    try:
+        stopped = _down(options.running(), STOPPED)
+    except BaseException:
+        if options.after:
+            with contextlib.suppress(Exception):
+                options.after()
+        raise
+    return stopped, options.after() if options.after else []
 
 
 def capture(
@@ -466,8 +488,9 @@ def capture(
         raise CaptureRefused(
             f"probe(s) not armed before the window: {', '.join(named)}; window not opened"
         )
-    if options.running() is False:
-        raise CaptureRefused("the target is not running; window not opened")
+    down = _down(options.running(), "the target is not running")
+    if down:
+        raise CaptureRefused(f"{down}; window not opened")
     # the window
     start = seams.clock()
     actions = options.during() if options.during else []
@@ -475,8 +498,8 @@ def capture(
     if remaining > 0:
         seams.sleep(remaining)
     end = seams.clock()
-    stopped = options.running() is False
-    actions += options.after() if options.after else []
+    stopped, undone = _end(options)
+    actions += undone
     # after the window: clock pairing, environment (counts come from decoding the copied files)
     for probe in pair_probes:
         pairs[probe["id"]]["post"] = seams.pairs(probe, paths[probe["id"]], "post")

@@ -139,16 +139,25 @@ def _capture(args: argparse.Namespace) -> int:
         return done
 
     def after() -> list[dict[str, Any]]:
+        """Every step is attempted; each failure is printed, and the first is raised at the end."""
         done: list[dict[str, Any]] = []
         if fixture is None or run_dir is None:
             return done
-        for aggressor, _ in loads:
-            done += _actions(fixture.run("load", (aggressor, "idle"), run_dir))
+        steps: list[tuple[str, tuple[str, ...]]] = [("load", (a, "idle")) for a, _ in loads]
         if finalized:  # the probe file is complete only after stop: stop before the copy
-            done += _actions(fixture.run("stop", (), run_dir))
+            steps.append(("stop", ()))
+        first: FixtureError | None = None
+        for verb, given in steps:
+            try:
+                done += _actions(fixture.run(verb, given, run_dir))
+            except FixtureError as exc:
+                print(f"hopbound capture: after the window: {exc}", file=sys.stderr)
+                first = first or exc
+        if first is not None:
+            raise first
         return done
 
-    def running() -> bool | None:
+    def running() -> bool | str | None:
         if fixture is None or run_dir is None or not fixture.offers("status"):
             return None
         result = fixture.run("status", (), run_dir)

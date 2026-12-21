@@ -19,6 +19,7 @@ from hopbound.fixture.runner import Fixture
 from hopbound.instrument.decode import verify
 from hopbound.instrument.files import load
 from hopbound.method.plan import profile_sha256
+from test_identity import state_of
 
 pytestmark = pytest.mark.live
 PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "stub"
@@ -92,9 +93,11 @@ def test_run_the_stub_manifest(
     monkeypatch.chdir(PROFILE.parent.parent)  # manifest paths are relative to the tree's root
     before = profile_sha256(PROFILE)
     out = tmp_path / "run"
-    assert main(["run", "profiles/stub/manifest.yaml", "--out", str(out)]) == 0
+    # a test, not evidence: it also runs when a change to the profile is about to be committed
+    assert main(["run", "profiles/stub/manifest.yaml", "--uncommitted", "--out", str(out)]) == 0
     record = load(out / "record.json", expect="record").data
     assert record["identity"]["profile_sha256"] == before == profile_sha256(PROFILE)
+    assert record["identity"]["profile_state"] == state_of(PROFILE)
     assert record["provenance"]["tags"] == ["virtual", "self-test"]
     assert [c["arm"] for c in record["captures"]] == ["R0", "R1"]
     assert record["integration"] == {"level": "cooperative"}

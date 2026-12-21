@@ -34,6 +34,23 @@ REFUSED = [
     ([("x", "b")], "hop x -> b: 'x' is not a boundary"),
     ([], "hops: [] should be non-empty"),
 ]
+
+
+def test_two_hops_with_one_id_are_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Named twice, or named as another hop is called that has no id."""
+    path = tmp_path / "chain.yaml"
+    for ids in (("h", "h"), (None, "a-b")):
+        chain = chain_of([("a", "b"), ("b", "c")])
+        for hop, name in zip(chain["hops"], ids, strict=True):
+            hop.update({"id": name} if name else {})
+        path.write_text(yaml.safe_dump(chain), encoding="utf-8")
+        assert main(["validate", str(path)]) == 1
+        said = f"hops a -> b and b -> c have the same id '{ids[1]}'"
+        assert said in capsys.readouterr().err
+
+
 FORKED = [("a", "b"), ("b", "c"), ("b", "d")]
 
 

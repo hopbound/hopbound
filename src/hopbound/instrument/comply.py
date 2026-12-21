@@ -25,7 +25,7 @@ from typing import Any
 
 from hopbound.instrument.clocks import ceil_float
 from hopbound.instrument.decode import sha256_file
-from hopbound.instrument.files import HopboundFileError, check, dump_json, load
+from hopbound.instrument.files import HopboundFileError, check, dump_json, hop_id, load
 from hopbound.instrument.ledger import branches
 
 UNIT_NS = MappingProxyType({"ns": 1, "us": 1_000, "ms": 1_000_000, "s": 1_000_000_000})
@@ -226,7 +226,7 @@ def find_span(
 
 def hop_ids(chain: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
     """Hop id (or ``from-to`` when it has none) -> its boundaries."""
-    return {h.get("id", f"{h['from']}-{h['to']}"): (h["from"], h["to"]) for h in chain["hops"]}
+    return {hop_id(h): (h["from"], h["to"]) for h in chain["hops"]}
 
 
 def measured(row: Mapping[str, Any], span: Span) -> tuple[int, Fraction] | None:

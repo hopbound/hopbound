@@ -18,7 +18,7 @@ import pytest
 from hopbound.fixture.conform import conform_profile
 from hopbound.fixture.runner import Fixture, FixtureError
 from hopbound.method.plan import load_plan
-from hopbound.method.run import run
+from hopbound.method.run import RunOptions, run
 
 pytestmark = pytest.mark.live
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,7 +74,9 @@ def test_a_container_killed_in_the_window_ends_the_run_without_a_verdict(
     killer.start()
     try:
         with pytest.raises(FixtureError, match=f"ended before stop: .*{victim}.*exit code"):
-            run(load_plan(PROFILE / "manifest-outcomes.yaml"), tmp_path)
+            # a test, not evidence: also with a change to the profile about to be committed
+            options = RunOptions(uncommitted=True)
+            run(load_plan(PROFILE / "manifest-outcomes.yaml"), tmp_path, options)
     finally:
         killer.join()
     assert killed == [victim]

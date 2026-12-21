@@ -104,12 +104,18 @@ def check(data: Any, kind: str, path: Path, part: str | None = None, where: str 
         raise HopboundFileError(f"{path}{where}: {pointer}: {error.message}")
 
 
+def hop_id(hop: Mapping[str, Any]) -> str:
+    """A hop's id, or ``from-to`` when it has none."""
+    return str(hop.get("id", f"{hop['from']}-{hop['to']}"))
+
+
 def check_chain(chain: Mapping[str, Any], where: str) -> None:
     """Refuse a chain whose items cannot be timed hop by hop: a hop declared twice or with an end
-    that is no boundary, a cycle, a join. Branching out is allowed. (The schema refuses a chain
-    without hops.)"""
+    that is no boundary, two hops with one id, a cycle, a join. Branching out is allowed. (The
+    schema refuses a chain without hops.)"""
     boundaries = {b["id"] for b in chain["boundaries"]}
     before: dict[str, list[str]] = {}
+    named: dict[str, str] = {}
     for hop in chain["hops"]:
         a, b = hop["from"], hop["to"]
         for end in (a, b):
@@ -118,6 +124,12 @@ def check_chain(chain: Mapping[str, Any], where: str) -> None:
         if a in before.setdefault(b, []):
             raise HopboundFileError(f"{where}: hop {a} -> {b} is declared twice")
         before[b].append(a)
+        name = hop_id(hop)
+        if name in named:
+            raise HopboundFileError(
+                f"{where}: hops {named[name]} and {a} -> {b} have the same id '{name}'"
+            )
+        named[name] = f"{a} -> {b}"
     cycle = _cycle(before)
     if cycle:
         raise HopboundFileError(f"{where}: the hops form a cycle: {' -> '.join(cycle)}")

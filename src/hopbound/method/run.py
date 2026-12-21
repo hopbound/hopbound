@@ -297,7 +297,7 @@ def take(ctx: Context, arm: Mapping[str, Any], place: Place, where: str) -> Take
     stage = _Stage(ctx, out / "target")
     readings: list[Reading] = []
 
-    def running() -> bool | None:
+    def running() -> bool | str | None:
         """Right before and right after the window; the readings also serve the evidence."""
         readings.append(stage.read())
         return says_running(readings[-1].data)

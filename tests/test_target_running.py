@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,11 +31,11 @@ STATUS = (
     "said = answers[min(os.path.getsize(log), len(answers)) - 1]\n"
     "print(json.dumps({'status': 'ok', **said}))\n"
 )
-UP, DOWN, SILENT = {"running": True}, {"running": False}, dict[str, bool]()
+UP, DOWN, SILENT = {"running": True}, {"running": False}, dict[str, Any]()
 IDLE = {"condition": "idle", "cause": "none"}
 
 
-def answering(root: Path, *answers: dict[str, bool]) -> Path:
+def answering(root: Path, *answers: dict[str, Any]) -> Path:
     """The fake profile (no loads, no causes) whose ``status`` gives these answers in turn."""
     profile = fake_profile(root)
     (profile / "scripts" / "status").write_text(SHEBANG + STATUS, encoding="utf-8")
@@ -60,7 +61,7 @@ def verdicts(out: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("answers", [(UP, UP), (SILENT, SILENT), (UP, SILENT)])
 def test_a_running_target_or_one_that_does_not_say_is_measured(
-    tmp_path: Path, answers: tuple[dict[str, bool], ...]
+    tmp_path: Path, answers: tuple[dict[str, Any], ...]
 ) -> None:
     out = tmp_path / "out"
     profile = answering(tmp_path, *answers)
@@ -115,7 +116,7 @@ def test_a_self_test_records_the_loop_as_no_verdict_and_not_met(tmp_path: Path) 
 def test_the_capture_verb_asks_too(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    answers: tuple[dict[str, bool], ...],
+    answers: tuple[dict[str, Any], ...],
     code: int,
     said: str,
 ) -> None:
@@ -138,3 +139,79 @@ def test_conform_asks_too(tmp_path: Path) -> None:
     assert fixture is not None
     results = {r.item: r for r in conform_profile(fixture, tmp_path / "run")}
     assert "the target is not running" in results["checksums-verify"].detail["error"]
+
+
+# ``running`` that is there but neither true nor false: a faulty fixture, never "does not say"
+
+
+UNUSABLE = ["false", "true", 0, 1, None, []]
+
+
+@pytest.mark.parametrize("value", UNUSABLE, ids=repr)
+def test_an_unusable_answer_before_the_window_refuses_it(tmp_path: Path, value: Any) -> None:
+    plan = load_plan(one_arm(tmp_path, answering(tmp_path, {"running": value})))
+    said = f"reports running: {json.dumps(value)}, neither true nor false; window not opened"
+    with pytest.raises(CaptureRefused) as refused:
+        run(plan, tmp_path / "out", fake_options())
+    assert said in str(refused.value)
+    assert not (tmp_path / "out" / "R0-r1" / "bundle").exists()
+
+
+@pytest.mark.parametrize("value", UNUSABLE, ids=repr)
+def test_an_unusable_answer_after_the_window_is_a_failed_check(tmp_path: Path, value: Any) -> None:
+    out = tmp_path / "out"
+    plan = load_plan(one_arm(tmp_path, answering(tmp_path, UP, {"running": value})))
+    with pytest.raises(CalibrationFailed, match="neither true nor false"):
+        run(plan, out, fake_options())
+    calibration = load(out / "R0-r1/bundle/bundle.json", expect="bundle").data["calibration"]
+    assert calibration["verdict"] == "fail"
+    assert verdicts(out)["idle"] == "failed check"
+
+
+# ``hopbound capture`` undoes what it did, whatever fails after the window
+
+
+CALLS = (
+    "import json, os, sys\n"
+    "call = ' '.join([os.path.basename(sys.argv[0]), *sys.argv[1:]])\n"
+    "with open(os.path.join(os.environ['HOPBOUND_RUN_DIR'], 'calls.txt'), 'a') as f:\n"
+    "    f.write(call + '\\n')\n"
+    "failing = call in json.load(open('failing.json'))\n"
+    "print(json.dumps({'status': 'error' if failing else 'ok', 'call': call}))\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("after", "failing", "first"),
+    [
+        ({"status": "error"}, [], "hopbound capture: status : {"),
+        ({"status": "error"}, ["stop"], "hopbound capture: status : {"),
+        (UP, ["load cpu idle"], "hopbound capture: load cpu idle: {"),
+    ],
+)
+def test_the_capture_verb_winds_down_whatever_fails_after_the_window(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    after: dict[str, Any],
+    failing: list[str],
+    first: str,
+) -> None:
+    profile, run_dir = answering(tmp_path, UP, after), tmp_path / "target"
+    fixture = Fixture.load(profile)
+    assert fixture is not None
+    assert fixture.run("start", (), run_dir).ok
+    for verb in ("load", "stop"):
+        (profile / "scripts" / verb).write_text(SHEBANG + CALLS, encoding="utf-8")
+    (profile / "failing.json").write_text(json.dumps(failing), encoding="utf-8")
+    probes = (profile / "probes.yaml").read_text(encoding="utf-8")
+    probes = probes.replace("source: edges,", "source: edges, finalized_by: stop,")
+    (profile / "probes.yaml").write_text(probes, encoding="utf-8")
+    where = ["--out", str(tmp_path / "b"), "--run-dir", str(run_dir)]
+    loads = ["--load", "cpu:high", "--load", "mem:high"]
+    assert main(["capture", str(profile), "--for", "0.01", *where, *loads]) == 1
+    calls = (run_dir / "calls.txt").read_text(encoding="utf-8").splitlines()
+    assert calls == ["load cpu high", "load mem high", "load cpu idle", "load mem idle", "stop"]
+    said = capsys.readouterr().err.splitlines()
+    assert said[-1].startswith(first)
+    for step in failing:  # a failure of the undoing itself is never silent
+        assert any(x.startswith("hopbound capture: after the window: ") and step in x for x in said)

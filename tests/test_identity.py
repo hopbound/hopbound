@@ -39,6 +39,12 @@ def git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def state_of(directory: Path) -> str:
+    """``clean`` or ``uncommitted``, as git itself sees a directory of a checkout."""
+    said = git(directory, "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ".")
+    return "uncommitted" if [x for x in said.splitlines() if "__pycache__" not in x] else "clean"
+
+
 def committed(root: Path) -> Path:
     """The fake profile, committed in a repository of its own that ignores ``*.log``."""
     profile = fake_profile(root)
