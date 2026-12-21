@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
-# Instrument: one ros2_tracing probe over the whole chain. The target's container shares the host
+# Instrument: one ros2_tracing probe over the whole chain. The target's containers share the host
 # kernel, so the trace's monotonic clock is the host's CLOCK_MONOTONIC (identity mapping). The trace
 # is complete only after `stop`, which converts it (ctf2jsonl) into the probe's file.
 schema: hopbound/probes/v0
