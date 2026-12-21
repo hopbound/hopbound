@@ -64,6 +64,23 @@ hops:
   - { from: b-in, to: b-out, branch: main, visibility: boundary }
 correlation: { strategy: in-band, field: edge }
 """
+CONTRACTS: dict[str, Any] = {
+    "schema": "hopbound/contract/v0",
+    "contracts": [
+        {
+            "id": "fake-budget",
+            "spans": ["b-in", "b-out"],
+            "definition": "reaction_time",
+            "status": "assumed",
+            "source": "test",
+            "objective": {"statistic": "max", "threshold": {"value": 1000, "unit": "ns"}},
+            "conditions": [
+                {"id": "idle", "aggressors": []},
+                {"id": "busy", "aggressors": [{"id": "cpu", "level": "high"}]},
+            ],
+        }
+    ],
+}
 PORT: dict[str, Any] = {
     "schema": "hopbound/port/v0",
     "platform": {"name": "fake"},
@@ -96,6 +113,7 @@ def fake_profile(root: Path) -> Path:
     (profile / "probes.yaml").write_text(PROBES, encoding="utf-8")
     (profile / "chain.yaml").write_text(CHAIN, encoding="utf-8")
     (profile / "port.yaml").write_text(yaml.safe_dump(PORT), encoding="utf-8")
+    (profile / "contracts.yaml").write_text(yaml.safe_dump(CONTRACTS), encoding="utf-8")
     return profile
 
 
@@ -200,7 +218,7 @@ def test_defaults_for_every_field_but_chain_and_pass(tmp_path: Path) -> None:
             {
                 "schema": "hopbound/manifest/v0",
                 "chain": str(profile / "chain.yaml"),
-                "decision": {"pass": [{"contract": "c"}]},
+                "decision": {"pass": [{"contract": "fake-budget"}]},
             }
         ),
         encoding="utf-8",
@@ -219,7 +237,7 @@ def test_defaults_for_every_field_but_chain_and_pass(tmp_path: Path) -> None:
         "arms": [{"id": "R0"}],
         "repetitions": 1,
         "controls": [],
-        "decision": {"noise_rule": "range", "pass": [{"contract": "c"}]},
+        "decision": {"noise_rule": "range", "pass": [{"contract": "fake-budget"}]},
     }
     assert plan.profile == profile
 
@@ -279,6 +297,11 @@ def test_run_writes_a_record_with_identity_and_embedded_declarations(tmp_path: P
     assert record["integration"] == {"level": "cooperative"}
     assert record["conformance"] == {"level": "Reported"}
     assert record["verification"]["outcome"] == "no verdict"
+    assert {(r["condition"], r["verdict"]) for r in record["compliance"]} == {
+        ("idle", "incomplete"),
+        ("busy", "incomplete"),
+        (None, "outside"),  # the arms declare no condition
+    }
     assert [(c["arm"], c["repetition"]) for c in record["captures"]] == [
         ("R0", 1),
         ("R0", 2),

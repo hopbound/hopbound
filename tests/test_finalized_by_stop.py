@@ -89,6 +89,9 @@ def ros2_profile(root: Path, clock_name: str = "monotonic") -> Path:
         path.write_text(SHEBANG + body, encoding="utf-8")
     (profile / "probes.yaml").write_text(yaml.safe_dump(PROBES), encoding="utf-8")
     (profile / "chain.yaml").write_text(yaml.safe_dump(CHAIN), encoding="utf-8")
+    contracts = load(profile / "contracts.yaml", expect="contract").data
+    contracts["contracts"][0]["spans"] = [BOUNDARIES[0], BOUNDARIES[-1]]
+    (profile / "contracts.yaml").write_text(yaml.safe_dump(contracts), encoding="utf-8")
     (profile / "metadata.tsdl").write_text(tsdl(name=clock_name), encoding="utf-8")
     trace = [{"converter": "ctf2jsonl", "clock": {"name": "monotonic", "frequency": 10**9}}]
     trace += [*init_lines(), *item(0, base=1_000_100)]

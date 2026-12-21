@@ -14,11 +14,11 @@ from typing import Any
 
 from hopbound.fixture.conform import conform_profile, passed, write_results
 from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
-from hopbound.instrument import stat
+from hopbound.instrument import comply, stat
 from hopbound.instrument.capture import Options, Target, capture, finalized_by_stop
 from hopbound.instrument.decode import write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
-from hopbound.method.plan import load_plan
+from hopbound.method.plan import load_plan, profile_sha256
 from hopbound.method.run import run
 
 Handler = Callable[[argparse.Namespace], int]
@@ -168,6 +168,33 @@ def _ledger(args: argparse.Namespace) -> int:
     return 0
 
 
+def _comply(args: argparse.Namespace) -> int:
+    given = Path(args.record)
+    path = given / "record.json" if given.is_dir() else given
+    record = load(path, expect="record").data
+    manifest = record["manifest"]
+    profile = Path(manifest.get("target", {}).get("profile", Path(manifest["chain"]).parent))
+    contracts = comply.load_contracts(
+        Path(args.contracts) if args.contracts else profile / "contracts.yaml"
+    )
+    views = [comply.view(path.parent, entry) for entry in record["captures"]]
+    first = path.parent / record["captures"][0]["bundle"] / "bundle.json"
+    chain = load(first, expect="bundle").data["chain"]  # the chain as captured
+    criteria = manifest.get("decision", {}).get("pass", [])
+    branch_of = {p["contract"]: p["branch"] for p in criteria if "branch" in p}
+    rows = comply.comply(contracts, chain, views, branch_of)
+    if args.contracts or profile_sha256(profile) != record["identity"]["profile_sha256"]:
+        print("note: these contracts were not part of the profile as it was when the run was made")
+    _print_rows(rows)
+    print(f"compliance: {comply.write_compliance(contracts, rows, path.parent)}")
+    return 0
+
+
+def _print_rows(rows: list[dict[str, Any]]) -> None:
+    for line in comply.lines(rows):
+        print(line)
+
+
 def _run(args: argparse.Namespace) -> int:
     plan = load_plan(Path(args.manifest))
     out = fresh_dir(Path(args.out) if args.out else default_run_dir("run", args.runs_dir))
@@ -178,6 +205,7 @@ def _run(args: argparse.Namespace) -> int:
             f"{entry['arm']} r{entry['repetition']}: calibration {entry['calibration']['verdict']}"
             + (f" ({reasons})" if reasons else "")
         )
+    _print_rows(record["compliance"])
     print(f"record: {out / 'record.json'} (tags: {', '.join(record['provenance']['tags'])})")
     return 0
 
@@ -241,6 +269,13 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     runner.add_argument("--out", help="run directory (created; refused if not empty)")
     runner.add_argument("--runs-dir", help=RUNS_HELP)
     handlers["run"] = _run
+
+    mask = verbs.add_parser(
+        "comply", help="check a run's ledgers against the profile's timing contracts"
+    )
+    mask.add_argument("record", help="a run directory or its record.json")
+    mask.add_argument("--contracts", help="contract file (default: the profile's contracts.yaml)")
+    handlers["comply"] = _comply
 
     validate = verbs.add_parser("validate", help="validate any Hopbound file against its schema")
     validate.add_argument("file")

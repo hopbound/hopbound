@@ -4,7 +4,9 @@
 
 Paths in a manifest are relative to the working directory ``run`` is started from. Every field has
 a default except ``chain`` and ``decision.pass``; ``run`` refuses a manifest without pass criteria
-(``capture`` needs no manifest at all). A port declaration missing a field is refused, naming it.
+(``capture`` needs no manifest at all). Every contract named by ``decision.pass`` must be in the
+profile's ``contracts.yaml`` and usable, and an arm that names one of its conditions must run
+exactly that condition's aggressors. A port declaration missing a field is refused, naming it.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from hopbound.instrument.comply import Contracts, load_contracts, resolve
 from hopbound.instrument.files import HopboundFileError, load, parse_yaml
 
 PORT_FIELDS = ("platform", "deployment", "coverage", "clocks", "differences")
@@ -79,6 +82,37 @@ class Plan:
     profile: Path
     chain: Path
     port_path: Path
+    contracts: Contracts
+
+    @property
+    def pass_ids(self) -> tuple[str, ...]:
+        """The contracts that decide, in the manifest's order."""
+        return tuple(p["contract"] for p in self.effective["decision"]["pass"])
+
+    @property
+    def branch_of(self) -> dict[str, str]:
+        """The branch a pass criterion names, by contract."""
+        criteria = self.effective["decision"]["pass"]
+        return {p["contract"]: p["branch"] for p in criteria if "branch" in p}
+
+
+def _check_conditions(path: Path, effective: Mapping[str, Any], contracts: Contracts) -> None:
+    """An arm under a contract's condition runs that condition's aggressors, no more, no less."""
+    arms = {arm["id"]: arm for arm in effective["arms"]}
+    for criterion in effective["decision"]["pass"]:
+        contract = resolve(contracts, criterion["contract"])
+        conditions = {c["id"]: c for c in contract["conditions"]}
+        for arm in effective["arms"]:
+            condition = conditions.get(arm.get("condition"))
+            if condition is None:
+                continue
+            assumed = {a["id"]: a["level"] for a in condition["aggressors"] if a["level"] != "idle"}
+            runs = {k: level for k, level in arm_loads(arm, arms).items() if level != "idle"}
+            if runs != assumed:
+                raise PlanError(
+                    f"{path}: arm {arm['id']} declares condition {condition['id']} of contract "
+                    f"{contract['id']} (aggressors {assumed or 'none'}) but runs {runs or 'none'}"
+                )
 
 
 def load_plan(path: Path) -> Plan:
@@ -109,8 +143,16 @@ def load_plan(path: Path) -> Plan:
                     f"{path}: arm {arm['id']}: level {level} not declared for {aggressor}"
                 )
     profile = Path(effective["target"]["profile"])
+    contracts = load_contracts(profile / "contracts.yaml")
+    _check_conditions(path, effective, contracts)
     return Plan(
-        path, written, effective, profile, Path(effective["chain"]), Path(effective["port"])
+        path,
+        written,
+        effective,
+        profile,
+        Path(effective["chain"]),
+        Path(effective["port"]),
+        contracts,
     )
 
 
