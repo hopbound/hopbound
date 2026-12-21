@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
 # Fixture: the TIP verbs this profile offers, one executable each under scripts/. Not offered
-# (declared absent): load, stimulate, inject, apply, revert.
+# (declared absent): stimulate; the camera publishes on its own timer.
 schema: hopbound/fixture/v0
 environment: [ARM_STOP_PIPELINE, ARM_STOP_WS, HOME, ARM_STOP_CAMERA_MS, ARM_STOP_DECISION_MS]
 actions:
@@ -10,4 +10,23 @@ actions:
   stop: { script: scripts/stop.py, timeout_s: 600 }
   status: { script: scripts/status.py, timeout_s: 30 }
   reset: { script: scripts/reset.py, timeout_s: 60 }
+  load: { script: scripts/load.py, timeout_s: 60 }
+  inject: { script: scripts/inject.py, timeout_s: 60 }
+  revert: { script: scripts/revert.py, timeout_s: 60 }
+  apply: { script: scripts/apply.py, timeout_s: 60 }
   collect: { script: scripts/collect.py, timeout_s: 60 }
+# nominal: CPU-seconds per second a load uses when it really runs: one busy loop, or one per CPU.
+loads:
+  - { id: cpu, levels: [idle, low, high], nominal: { low: 1, high: { per_cpu: 1 } } }
+# effect: the kernel counter that shows the cause at work. wait_us: time the decision node was ready
+# but had no CPU. With a 5 ms period it wakes over 200 times a second, and a burst blocks 41 % of
+# them for 7.5 ms on average: about 600 ms a second. 50 ms over conform's 2 s probe is far below
+# that and far above an idle host's few ms.
+injections:
+  - { point: detector, kind: cpu-quota, effect: { part: detector, counter: nr_throttled } }
+  - point: decision
+    kind: rt-neighbour
+    effect: { part: decision, counter: wait_us, at_least: 50000 }
+controls:
+  - { id: detector-cpu-restore, component: detector, description: "lift the detector's CPU quota" }
+  - { id: isolate-decision, component: decision, description: "move the decision node to a CPU of another core" }

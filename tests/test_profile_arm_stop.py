@@ -27,10 +27,8 @@ PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "arm-stop-pipeli
 FILES = sorted(PROFILE.glob("*.yaml"))
 
 
-def _tip() -> Any:
-    spec = importlib.util.spec_from_file_location(
-        "arm_stop_tip", PROFILE / "scripts" / "arm_stop_tip.py"
-    )
+def _script(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, PROFILE / "scripts" / f"{name}.py")
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -39,7 +37,8 @@ def _tip() -> Any:
     return module
 
 
-TIP = _tip()
+TIP = _script("arm_stop_tip")
+BURST = _script("rt_burst")
 
 
 def test_profile_has_every_file() -> None:
@@ -112,6 +111,8 @@ class FakeDocker:
     converts: bool = True
     session_starts: bool = True
     dies: str = ""  # a container that ends as soon as it is started
+    limits: dict[str, str] = field(default_factory=lambda: {"period": "100000", "quota": "max"})
+    ignores_updates: bool = False
 
     def ran(self, *words: str) -> list[list[str]]:
         """The recorded commands that begin with these words."""
@@ -138,7 +139,32 @@ class FakeDocker:
             comm = each.removeprefix("hb-asp-") + "_node"
             (directory / "comm").write_text(comm + "\n", encoding="utf-8")
             (directory / "cgroup").write_text(f"0::/fake/{each}\n", encoding="utf-8")
+            self.group(each).mkdir(parents=True, exist_ok=True)
+            stat = "usage_usec 7000\nnr_periods 9\nnr_throttled 4\nthrottled_usec 300\n"
+            (self.group(each) / "cpu.stat").write_text(stat, encoding="utf-8")
+            (directory / "schedstat").write_text("11 5000000 3\n", encoding="utf-8")
+        cpus = argv[argv.index("--cpuset-cpus") + 1] if "--cpuset-cpus" in argv else "0-5"
+        (self.group(name) / "cpuset.cpus.effective").write_text(cpus, encoding="utf-8")
+        (self.group(name) / "cpu.max").write_text("max 100000", encoding="utf-8")
         return "abc"
+
+    def group(self, name: str) -> Path:
+        """The fake control group of a container."""
+        return self.root / "sys" / "fs" / "cgroup" / "fake" / name
+
+    def _update(self, argv: list[str]) -> str:
+        """As the kernel shows it: docker rounds a budget up to whole 10 ms per second."""
+        given = dict(zip(argv[2:-1:2], argv[3:-1:2], strict=True))
+        if "--cpuset-cpus" in given:
+            path = self.group(argv[-1]) / "cpuset.cpus.effective"
+            path.write_text(given["--cpuset-cpus"] + "\n", encoding="utf-8")
+        if "--cpu-quota" in given and not self.ignores_updates:
+            self.limits["period"] = given.get("--cpu-period", self.limits["period"])
+            asked = given["--cpu-quota"]
+            self.limits["quota"] = "max" if asked == "-1" else str(int(asked) + 20)
+            text = f"{self.limits['quota']} {self.limits['period']}\n"
+            (self.group(argv[-1]) / "cpu.max").write_text(text, encoding="utf-8")
+        return ""
 
     def _end(self, name: str) -> str:
         self.up[name] = False
@@ -174,6 +200,7 @@ class FakeDocker:
             (["docker", "kill"], lambda a: self._end(a[-1])),
             (["docker", "wait"], lambda a: str(self.exit_codes.get(a[-1], 0))),
             (["docker", "rm"], self._remove),
+            (["docker", "update"], self._update),
             (["docker", "logs"], lambda a: f"said by {a[-1]}"),
             (["docker", "image"], lambda a: "sha256:feed"),
             (["git"], lambda a: "0123abc"),
@@ -203,8 +230,15 @@ def ctx(tmp_path: Path, env: dict[str, str] | None = None, **fake: Any) -> tuple
         lambda: float(next(ticks)),
         root,
         lambda: set(range(6)),
+        lambda pid: os.SCHED_FIFO if pid == docker.pid("hb-asp-worker") else os.SCHED_OTHER,
     )
     return context, docker
+
+
+def started(tmp_path: Path, **fake: Any) -> tuple[Any, FakeDocker]:
+    c, docker = ctx(tmp_path, **fake)
+    TIP.verb_start(c, [])
+    return c, docker
 
 
 def test_periods_from_arguments_then_environment_then_defaults() -> None:
@@ -423,3 +457,174 @@ def test_main_prints_one_json_object_and_maps_errors(
     assert json.loads(capsys.readouterr().out)["status"] == "error"
     assert TIP.main("start", [], c) == 1
     assert "run reset first" in json.loads(capsys.readouterr().out)["error"]
+
+
+# causes, controls and loads
+
+
+def test_the_quota_binds_every_item_builds_no_queue_and_sweeps_every_phase() -> None:
+    """The arithmetic the profile states: under the detector's 2 ms per item, over its average
+    demand, and (``cut``) with a period that does not divide the camera's 100 ms."""
+    for budget, period in TIP.QUOTA_US.values():
+        assert 1000 <= budget < 2000
+        assert budget / period > 2 * (2000 / 100_000)
+    assert 100_000 % TIP.QUOTA_US["cut"][1] != 0
+
+
+def test_the_quota_is_set_lifted_by_its_control_put_back_and_reverted(tmp_path: Path) -> None:
+    c, docker = started(tmp_path)
+
+    def limit() -> str:
+        return str(TIP.verb_status(c, [])["state"]["detector.cpu.max"])
+
+    assert limit() == "max 100000"
+    for args, budget, period in (
+        (["detector", "cpu-quota"], "1000", "17000"),
+        (["detector", "cpu-quota", "cut"], "1000", "17000"),
+        (["detector", "cpu-quota", "slight"], "1000", "3000"),
+    ):
+        observed = TIP.verb_inject(c, args)["observed"]
+        limits = ["--cpu-period", period, "--cpu-quota", budget]
+        assert docker.ran("docker", "update")[-1][2:] == [*limits, "hb-asp-detector"]
+        assert observed == {"detector.cpu.max": f"1020 {period}"}
+    assert TIP.verb_apply(c, ["detector-cpu-restore"])["observed"]["detector.cpu.max"][:3] == "max"
+    TIP.verb_revert(c, ["detector-cpu-restore"])
+    assert limit() == "1020 3000"  # the level that was planted, not the default one
+    TIP.verb_revert(c, ["detector", "cpu-quota"])
+    assert limit() == "max 3000"
+    TIP.verb_revert(c, ["detector-cpu-restore"])  # nothing planted any more: nothing put back
+    assert limit() == "max 3000"
+
+
+def test_a_quota_that_is_not_in_force_is_an_error(tmp_path: Path) -> None:
+    c, _ = started(tmp_path, ignores_updates=True)
+    with pytest.raises(TIP.VerbError, match="quota cut is not in force: cpu.max is 'max 100000'"):
+        TIP.verb_inject(c, ["detector", "cpu-quota"])
+
+
+def test_the_worker_runs_on_the_decision_cpu_and_the_control_moves_the_node(
+    tmp_path: Path,
+) -> None:
+    c, docker = started(tmp_path)
+    planted = TIP.verb_inject(c, ["decision", "rt-neighbour"])["observed"]
+    assert planted == {"worker.policy": "SCHED_FIFO", "worker.cpus": "5"}
+    worker = docker.named("worker")
+    assert worker[worker.index("--cpuset-cpus") + 1] == "5"
+    assert worker[worker.index("--ulimit") + 1] == "rtprio=1"
+    assert worker[-4:] == ["/hb-scripts/rt_burst.py", "15", "37", "120"]
+    assert "--cap-add" not in worker
+    with pytest.raises(TIP.VerbError, match="already injected"):
+        TIP.verb_inject(c, ["decision", "rt-neighbour"])
+    moved = TIP.verb_apply(c, ["isolate-decision"])["observed"]
+    assert moved == {"decision.cpus": "3"}  # another core: neither CPU 5 nor its sibling 4
+    assert "hb-asp-worker" in TIP.containers(c)  # the cause stays
+    assert TIP.verb_revert(c, ["isolate-decision"])["observed"] == {"decision.cpus": "5"}
+    assert not any("hb-asp-worker" in u for u in docker.ran("docker", "update"))
+    TIP.verb_revert(c, ["decision", "rt-neighbour"])
+    assert "hb-asp-worker" not in docker.up
+
+
+def test_a_worker_that_ended_early_is_an_error_but_is_removed(tmp_path: Path) -> None:
+    """Otherwise a control would be credited with what the cause's own end did."""
+    c, docker = started(tmp_path)
+    TIP.verb_inject(c, ["decision", "rt-neighbour"])
+    docker.up["hb-asp-worker"] = False
+    with pytest.raises(TIP.VerbError, match="no longer running"):
+        TIP.verb_revert(c, ["decision", "rt-neighbour"])
+    assert "hb-asp-worker" not in docker.up
+
+
+def test_a_worker_that_does_not_come_up_is_an_error(tmp_path: Path) -> None:
+    c, _ = started(tmp_path / "a", dies="hb-asp-worker")
+    with pytest.raises(TIP.VerbError, match="the worker ended: said by hb-asp-worker"):
+        TIP.verb_inject(c, ["decision", "rt-neighbour"])
+    c, _ = started(tmp_path / "b")
+    with pytest.raises(TIP.VerbError, match="timed out waiting for the worker's real-time policy"):
+        TIP.verb_inject(
+            replace(c, policy=lambda _pid: os.SCHED_OTHER), ["decision", "rt-neighbour"]
+        )
+
+
+def test_a_load_runs_in_its_own_container_and_shows_its_cpu_use(tmp_path: Path) -> None:
+    c, docker = started(tmp_path)
+    TIP.verb_load(c, ["cpu", "low"])
+    assert docker.named("load-cpu-low")[-1] == "1"
+    TIP.verb_load(c, ["cpu", "high"])
+    assert docker.named("load-cpu-high")[-1] == str(os.cpu_count())
+    status = TIP.verb_status(c, [])
+    assert status["running"] is True
+    assert status["state"]["loads"] == [
+        {"unit": "hb-asp-load-cpu-high", "kind": "cpu", "level": "high", "cpu_usage_ns": 7_000_000}
+    ]
+    TIP.verb_load(c, ["cpu", "idle"])
+    assert TIP.verb_status(c, [])["state"]["loads"] == []
+    TIP.verb_load(c, ["cpu", "low"])
+    TIP.verb_stop(c, [])
+    assert docker.up == {}
+
+
+def test_status_reports_the_counters_the_fixture_judges_effects_by(tmp_path: Path) -> None:
+    c, _ = started(tmp_path)
+    TIP.verb_inject(c, ["decision", "rt-neighbour"])
+    found = TIP.verb_status(c, [])["parts"]
+    assert found == {
+        "detector": {"nr_periods": 9, "nr_throttled": 4, "throttled_usec": 300},
+        "decision": {"wait_us": 5000},
+        "worker": {"cpu_usage_us": 7000},
+    }
+    fixture = Fixture.load(PROFILE)
+    assert fixture is not None
+    for injection in fixture.spec["injections"]:
+        assert injection["effect"]["counter"] in found[injection["effect"]["part"]]
+
+
+def test_every_hop_has_a_component_and_the_consumer_owns_the_transport_hop() -> None:
+    chain = load(PROFILE / "chain.yaml", expect="chain").data
+    assert {h["id"]: h["component"] for h in chain["hops"]} == {
+        "camera-compute": "camera",
+        "frames": "detector",
+        "detector-compute": "detector",
+        "detections": "decision",
+        "sampling-wait": "decision",
+        "decision-compute": "decision",
+    }
+
+
+@pytest.mark.parametrize(
+    ("verb", "args"),
+    [
+        ("inject", ["detector", "cpu-quota", "deep"]),
+        ("inject", ["camera", "cpu-quota"]),
+        ("inject", []),
+        ("apply", ["detector"]),
+        ("revert", ["decision"]),
+        ("load", ["cpu"]),
+        ("load", ["cpu", "extreme"]),
+        ("load", ["mem", "low"]),
+        ("load", ["cpu", "low", "x"]),
+    ],
+)
+def test_unknown_actions_are_refused(tmp_path: Path, verb: str, args: list[str]) -> None:
+    c, _ = started(tmp_path)
+    with pytest.raises(TIP.VerbError, match=f"usage: {verb}"):
+        TIP.HANDLERS[verb](c, args)
+
+
+@pytest.mark.parametrize("verb", ["inject", "apply", "revert"])
+def test_causes_and_controls_need_a_running_target(tmp_path: Path, verb: str) -> None:
+    c, _ = ctx(tmp_path)
+    with pytest.raises(TIP.VerbError, match="not running"):
+        TIP.HANDLERS[verb](c, ["detector", "cpu-quota"])
+
+
+def test_the_burst_worker_refuses_to_take_a_cpu_for_good() -> None:
+    assert BURST.refusal(15, 37, 120, 1) is None
+    assert "more than half" in BURST.refusal(19, 37, 120, 1)
+    assert "more than half" in BURST.refusal(0, 37, 120, 1)
+    assert "life" in BURST.refusal(15, 37, 301, 1)
+    assert "2 CPUs" in BURST.refusal(15, 37, 120, 2)
+    assert BURST.main(["15", "37"]) == 2
+    busy, period, life = map(int, TIP.WORKER_BURST)
+    assert BURST.refusal(busy, period, life, 1) is None
+    assert busy / period < 0.5
+    assert 100 % period and period % 5

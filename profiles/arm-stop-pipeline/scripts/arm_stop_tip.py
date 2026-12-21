@@ -19,6 +19,25 @@ Placement, the same in every arm of every run: the decision node has one CPU to 
 one this session may use. The camera and the detector may run on every CPU but that one and its
 hardware sibling threads.
 
+Two causes can be planted, each with a control that acts while the cause stays in place:
+
+``detector cpu-quota [cut|slight]``: a CPU quota on the detector's container. The detector works
+2 ms per item, one item every 100 ms. ``cut`` allows 1 ms in every 17 ms: less than one item needs,
+so items are stopped part-way, yet three times the average demand, so no queue builds. The period
+does not divide the camera's: were it a divisor, every item of a run would meet the quota's refill
+at the same phase, and the delay would differ from one start to the next. ``slight`` allows 1 ms
+in every 3 ms: items are stopped too, but each stop is shorter than the contract's margin. Docker
+rounds the budget up (1.02 ms). ``detector-cpu-restore`` lifts the quota.
+
+``decision rt-neighbour``: a worker with the real-time policy SCHED_FIFO, at the lowest priority,
+on the decision node's CPU, busy 15 ms in every 37 ms; it ends by itself after two minutes. The node
+must wait for each burst to end. Ordinary busy workers are too weak a cause: the node sleeps most of
+the time and gets the CPU as soon as it wakes. 37 ms divides neither node's period, and 41 % is
+below the share the kernel lets real-time tasks take. Only the worker's scheduling is set, never the
+target's. ``isolate-decision`` moves the node to a CPU of another core; the worker keeps running.
+
+The load ``cpu`` is a container of busy shell loops, one (``low``) or one per CPU (``high``).
+
 ``stop`` interrupts the camera first and its consumers after it, so no item is cut short, then ends
 the tracing session, removes every container and converts the trace with ``ctf2jsonl`` in a fresh
 one. A trace that lost events is an error. Each verb prints one JSON object with ``status`` and
@@ -60,8 +79,27 @@ START_WAIT_S = 30.0
 SETTLE_S = 2.0  # discovery between the nodes, before `start` returns
 DRAIN_S = 0.5  # after the camera ends, for its last items to pass the chain
 POLL_S = 0.1
-VERBS = ("describe", "start", "stop", "status", "reset", "collect")
-ABSENT = ("load", "stimulate", "inject", "revert", "apply")
+STATE_FILE = "arm-stop-state.json"
+WORKER = f"{PREFIX}worker"  # the real-time neighbour
+WORKER_BURST = ("15", "37", "120")  # busy ms, period ms, life s
+LOAD = f"{PREFIX}load-"
+LOAD_LIFE_S = 900
+QUOTA_US = MappingProxyType({"cut": (1000, 17000), "slight": (1000, 3000)})  # budget, period
+LIFTED = "none"  # the quota level of a detector without one
+THROTTLE_COUNTERS = ("nr_periods", "nr_throttled", "throttled_usec")
+VERBS = (
+    "describe",
+    "start",
+    "stop",
+    "status",
+    "reset",
+    "load",
+    "inject",
+    "revert",
+    "apply",
+    "collect",
+)
+ABSENT = ("stimulate",)
 
 
 @dataclass(frozen=True)
@@ -93,6 +131,7 @@ RUN_MOUNT = "/hb-run"
 TARGET_MOUNT = "/ws/src/arm-stop-pipeline"
 INSTALL_MOUNT = "/ws/install"
 CONVERTER_MOUNT = "/hb"
+SCRIPTS_MOUNT = "/hb-scripts"
 SETUP = f"set -e; source /opt/ros/jazzy/setup.bash; source {INSTALL_MOUNT}/setup.bash; "
 TRACE_SCRIPT = (
     f"{SETUP}lttng-sessiond --daemonize; "
@@ -104,6 +143,7 @@ TRACE_SCRIPT = (
     f"lttng list {SESSION} > {RUN_MOUNT}/{SESSION_FILE}; "
     f"ros2 trace stop {SESSION} >> {RUN_MOUNT}/trace.log 2>&1"
 )
+LOAD_SCRIPT = 'for _ in $(seq "$1"); do while :; do :; done & done; wait'  # $1 busy loops
 # $1 the executable, $2 the ROS name, $3 the period in ms (absent for a node that has none)
 NODE_SCRIPT = (
     f"{SETUP}exec {INSTALL_MOUNT}/arm_stop_chain/lib/arm_stop_chain/$1 "
@@ -137,6 +177,7 @@ class Context:
     clock: Callable[[], float] = time.monotonic
     root: Path = Path("/")
     cpus: Callable[[], set[int]] = lambda: os.sched_getaffinity(0)
+    policy: Callable[[int], int] = os.sched_getscheduler
 
     @classmethod
     def from_environment(cls) -> Context:
@@ -240,6 +281,11 @@ class Placement:
     decision: int
     others: frozenset[int]
 
+    @property
+    def isolated(self) -> int:
+        """A CPU on another core than the decision node's own."""
+        return max(self.others)
+
     def of(self, node: Node) -> str:
         """The CPUs of one node."""
         return cpu_list({self.decision} if node == DECISION else set(self.others))
@@ -318,6 +364,11 @@ def verb_describe(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
             "decision_ms": decision_ms,
             "online_cpus": os.cpu_count(),
             "placement": {node.part: placed.of(node) for node in CHAIN},
+            "isolated_cpu": placed.isolated,
+            "quotas_us": {level: list(limit) for level, limit in QUOTA_US.items()},
+            "worker_burst": dict(
+                zip(("busy_ms", "period_ms", "life_s"), WORKER_BURST, strict=True)
+            ),
             "containers": identities(ctx) if running(ctx) else {},
             "declared_absent_verbs": list(ABSENT),
         },
@@ -380,7 +431,7 @@ def verb_start(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
     for name in (TRACE_DIR, HOME_DIR):  # of an earlier start in the same run directory
         shutil.rmtree(ctx.run_dir / name, ignore_errors=True)
         (ctx.run_dir / name).mkdir(parents=True)
-    for name in (PROBE_FILE, READY_FILE, SESSION_FILE):
+    for name in (PROBE_FILE, READY_FILE, SESSION_FILE, STATE_FILE):
         (ctx.run_dir / name).unlink(missing_ok=True)
     common = common_options(ctx, ctx.target)
     start_trace(ctx, common)
@@ -447,13 +498,18 @@ def interrupt(ctx: Context, container: str) -> int:
     return int(ctx.must("wait", container))
 
 
-def remove_all(ctx: Context) -> list[str]:
-    """Remove every container of this profile, keeping what each printed."""
-    found = containers(ctx, stopped=True)
-    for name in found:
+def remove(ctx: Context, names: Sequence[str]) -> None:
+    """Remove containers, keeping what each printed."""
+    for name in names:
         (ctx.run_dir / f"{name}.log").write_text(logs(ctx, name), encoding="utf-8")
-    if found:
-        ctx.must("rm", "-f", *found)
+    if names:
+        ctx.must("rm", "-f", *names)
+
+
+def remove_all(ctx: Context) -> list[str]:
+    """Remove every container of this profile."""
+    found = containers(ctx, stopped=True)
+    remove(ctx, found)
     shutil.rmtree(ctx.run_dir / HOME_DIR, ignore_errors=True)
     return found
 
@@ -467,8 +523,10 @@ def lost_events(ctx: Context) -> int | None:
 
 
 def verb_stop(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
-    """End the nodes, then the session, remove the containers, then convert; idempotent."""
+    """End every load and cause, the nodes, then the session; remove the containers, then convert;
+    idempotent."""
     del args
+    remove(ctx, [n for n in containers(ctx, stopped=True) if n not in DEPLOYED])
     up = containers(ctx)
     ended = {}
     for node in CHAIN:
@@ -486,11 +544,186 @@ def verb_stop(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
     return {**convert(ctx), "state": {"running": False}}
 
 
+def cpu_stat(ctx: Context, container: str) -> dict[str, int]:
+    """The CPU counters of a container's control group."""
+    lines = cgroup_file(ctx, container, "cpu.stat").splitlines()
+    return {name: int(value) for name, value in (line.split() for line in lines)}
+
+
+def parts(ctx: Context, up: Sequence[str]) -> dict[str, dict[str, int]]:
+    """The kernel's counters: the detector's throttling, the time the decision node was ready but
+    waited for a CPU, and the worker's CPU time while it is planted."""
+    found: dict[str, dict[str, int]] = {}
+    if DETECTOR.container in up:
+        stat = cpu_stat(ctx, DETECTOR.container)
+        found[DETECTOR.part] = {name: stat.get(name, 0) for name in THROTTLE_COUNTERS}
+    if DECISION.container in up:
+        waited_ns = proc(ctx, pid_of(ctx, DECISION.container), "schedstat").split()[1]
+        found[DECISION.part] = {"wait_us": int(waited_ns) // 1000}
+    if WORKER in up:
+        found["worker"] = {"cpu_usage_us": cpu_stat(ctx, WORKER)["usage_usec"]}
+    return found
+
+
+def load_state(ctx: Context, container: str) -> dict[str, Any]:
+    """One running load: its kind and level (from its name) and the CPU time it has used."""
+    kind, level = container.removeprefix(LOAD).split("-")
+    used = cpu_stat(ctx, container)["usage_usec"] * 1000
+    return {"unit": container, "kind": kind, "level": level, "cpu_usage_ns": used}
+
+
+def in_force(ctx: Context, up: Sequence[str]) -> dict[str, str]:
+    """The limits a cause or a control changes, as the kernel has them."""
+    limits = ((DETECTOR, "cpu.max"), (DECISION, "cpuset.cpus.effective"))
+    return {
+        f"{node.part}.{name}": cgroup_file(ctx, node.container, name)
+        for node, name in limits
+        if node.container in up
+    }
+
+
 def verb_status(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
-    """Whether the deployment runs, and which of its containers do."""
+    """Whether the deployment runs, the limits in force, each load's CPU use, and the kernel's
+    counters."""
     del args
-    up = running(ctx)
-    return {"status": "ok", "running": up, "state": {"running": up, "containers": containers(ctx)}}
+    up = containers(ctx)
+    whole = set(DEPLOYED) <= set(up)
+    state = {
+        "running": whole,
+        "containers": up,
+        **in_force(ctx, up),
+        "loads": [load_state(ctx, name) for name in up if name.startswith(LOAD)],
+    }
+    return {"status": "ok", "running": whole, "state": state, "parts": parts(ctx, up)}
+
+
+def read_state(ctx: Context) -> dict[str, str]:
+    """What the verbs remember of this start: the quota levels."""
+    path = ctx.run_dir / STATE_FILE
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_state(ctx: Context, state: Mapping[str, str]) -> None:
+    """Keep it in the run directory."""
+    text = json.dumps(dict(state), sort_keys=True) + "\n"
+    (ctx.run_dir / STATE_FILE).write_text(text, encoding="utf-8")
+
+
+def need_running(ctx: Context) -> None:
+    """Refuse to act on a target that does not run."""
+    if not running(ctx):
+        raise VerbError("the target is not running")
+
+
+def set_quota(ctx: Context, level: str) -> dict[str, str]:
+    """Give the detector a quota, or none; return the limit the kernel has in force."""
+    if level == LIFTED:
+        ctx.must("update", "--cpu-quota", "-1", DETECTOR.container)
+    else:
+        budget, period = map(str, QUOTA_US[level])
+        limit = ("--cpu-period", period, "--cpu-quota", budget)
+        ctx.must("update", *limit, DETECTOR.container)
+    now = cgroup_file(ctx, DETECTOR.container, "cpu.max")
+    if (now.split()[0] == "max") != (level == LIFTED):
+        raise VerbError(f"quota {level} is not in force: cpu.max is '{now}'")
+    return {"detector.cpu.max": now}
+
+
+def pin_decision(ctx: Context, cpu: int) -> dict[str, str]:
+    """Move the decision node to one CPU; return where the kernel lets it run."""
+    ctx.must("update", "--cpuset-cpus", str(cpu), DECISION.container)
+    return {"decision.cpus": cgroup_file(ctx, DECISION.container, "cpuset.cpus.effective")}
+
+
+def plant_worker(ctx: Context) -> dict[str, str]:
+    """Start the real-time worker on the decision node's CPU; return once it has its policy."""
+    if WORKER in containers(ctx, stopped=True):
+        raise VerbError("decision rt-neighbour is already injected")
+    cpu = placement(ctx).decision
+    rights = ("-u", _uid_gid(), "--ulimit", "rtprio=1", "--cpuset-cpus", str(cpu))
+    mount = ("-v", f"{Path(__file__).resolve().parent}:{SCRIPTS_MOUNT}:ro")
+    program = ("python3", f"{SCRIPTS_MOUNT}/rt_burst.py", *WORKER_BURST)
+    ctx.must("run", "-d", "--name", WORKER, *rights, *mount, IMAGE, *program)
+
+    def real_time() -> bool:
+        if WORKER not in containers(ctx):
+            raise VerbError(f"the worker ended: {logs(ctx, WORKER)[-400:]}")
+        return ctx.policy(pid_of(ctx, WORKER)) == os.SCHED_FIFO
+
+    ctx.wait_for(real_time, "the worker's real-time policy")
+    return {"worker.policy": "SCHED_FIFO", "worker.cpus": str(cpu)}
+
+
+def remove_worker(ctx: Context) -> dict[str, str]:
+    """End the worker. One that ended before this was not a cause for the whole window."""
+    alive = WORKER in containers(ctx)
+    remove(ctx, [n for n in containers(ctx, stopped=True) if n == WORKER])
+    if not alive:
+        raise VerbError("the worker was no longer running")
+    return {"worker.policy": "gone"}
+
+
+def verb_load(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
+    """``load cpu <idle|low|high>``: busy loops in their own container."""
+    loops = {"idle": 0, "low": 1, "high": os.cpu_count() or 1}
+    if list(args[:1]) != ["cpu"] or args[1:2] == [] or args[1] not in loops or args[2:]:
+        raise VerbError("usage: load cpu <idle|low|high>")
+    level = args[1]
+    remove(ctx, [n for n in containers(ctx, stopped=True) if n.startswith(LOAD)])
+    if loops[level]:
+        script = ("timeout", str(LOAD_LIFE_S), "bash", "-c", LOAD_SCRIPT, "load", str(loops[level]))
+        name = f"{LOAD}cpu-{level}"
+        ctx.must("run", "-d", "--init", "--name", name, "-u", _uid_gid(), IMAGE, *script)
+    return {"status": "ok", "load": f"cpu:{level}"}
+
+
+def verb_inject(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
+    """``inject detector cpu-quota [cut|slight]`` or ``inject decision rt-neighbour``."""
+    need_running(ctx)
+    match list(args):
+        case ["decision", "rt-neighbour"]:
+            return {"status": "ok", "observed": plant_worker(ctx)}
+        case ["detector", "cpu-quota", *rest] if not rest or rest in (["cut"], ["slight"]):
+            level = rest[0] if rest else "cut"
+            observed = set_quota(ctx, level)
+            write_state(ctx, {"quota": level})
+            return {"status": "ok", "observed": observed}
+    raise VerbError("usage: inject detector cpu-quota [cut|slight] | inject decision rt-neighbour")
+
+
+def verb_apply(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
+    """``apply detector-cpu-restore``: lift the quota. ``apply isolate-decision``: move the node to
+    a CPU of another core."""
+    need_running(ctx)
+    match list(args):
+        case ["isolate-decision"]:
+            return {"status": "ok", "observed": pin_decision(ctx, placement(ctx).isolated)}
+        case ["detector-cpu-restore"]:
+            return {"status": "ok", "observed": set_quota(ctx, LIFTED)}
+    raise VerbError("usage: apply detector-cpu-restore | apply isolate-decision")
+
+
+def verb_revert(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
+    """Undo a cause (``detector cpu-quota``, ``decision rt-neighbour``) or a control
+    (``detector-cpu-restore`` puts the planted quota back, ``isolate-decision``)."""
+    need_running(ctx)
+    match list(args):
+        case ["detector", "cpu-quota"]:
+            write_state(ctx, {})
+            observed = set_quota(ctx, LIFTED)
+        case ["decision", "rt-neighbour"]:
+            observed = remove_worker(ctx)
+        case ["detector-cpu-restore"]:
+            observed = set_quota(ctx, read_state(ctx).get("quota", LIFTED))
+        case ["isolate-decision"]:
+            observed = pin_decision(ctx, placement(ctx).decision)
+        case _:
+            raise VerbError(
+                "usage: revert detector cpu-quota | revert decision rt-neighbour | "
+                "revert detector-cpu-restore | revert isolate-decision"
+            )
+    return {"status": "ok", "observed": observed}
 
 
 def verb_reset(ctx: Context, args: Sequence[str]) -> dict[str, Any]:
@@ -514,6 +747,10 @@ HANDLERS: Mapping[str, Callable[[Context, Sequence[str]], dict[str, Any]]] = Map
         "stop": verb_stop,
         "status": verb_status,
         "reset": verb_reset,
+        "load": verb_load,
+        "inject": verb_inject,
+        "revert": verb_revert,
+        "apply": verb_apply,
         "collect": verb_collect,
     }
 )
