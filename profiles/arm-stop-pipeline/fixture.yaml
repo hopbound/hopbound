@@ -19,9 +19,9 @@ actions:
 loads:
   - { id: cpu, levels: [idle, low, high], nominal: { low: 1, high: { per_cpu: 1 } } }
 # effect: the kernel counter that shows the cause at work. wait_us: time the decision node was ready
-# but had no CPU. With a 5 ms period it wakes over 200 times a second, and a burst blocks 41 % of
-# them for 7.5 ms on average: about 600 ms a second. 50 ms over conform's 2 s probe is far below
-# that and far above an idle host's few ms.
+# but had no CPU. With a 5 ms period it wakes within 5 ms of a burst's start and then waits for the
+# burst to end: 10 to 15 ms, once per burst, 27 bursts a second, so about 340 ms a second. 50 ms over
+# conform's 2 s probe is far below that and far above an idle host's few ms.
 injections:
   - { point: detector, kind: cpu-quota, effect: { part: detector, counter: nr_throttled } }
   - point: decision
