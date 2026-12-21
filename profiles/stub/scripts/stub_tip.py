@@ -36,6 +36,7 @@ STATE_FILE = "stub-state.json"
 QUOTA = "CPUQuotaPerSecUSec"
 INJECTED_QUOTA = "15%"
 INJECTED_PERIOD = "5ms"
+FLOWING_ITEMS = 20  # items at the sink before `start` returns: the interpreters have started
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 THROTTLE_COUNTERS = ("nr_periods", "nr_throttled", "throttled_usec")
 CALL_TIMEOUT_S = 15
@@ -197,8 +198,15 @@ def verb_describe(args: list[str]) -> dict[str, Any]:
     }
 
 
+def items_at_sink(directory: Path, skip: int) -> int:
+    """Items the sink has recorded in this run directory, beyond the first ``skip`` lines."""
+    path = directory / "sink.jsonl"
+    return len(path.read_bytes().splitlines()) - skip if path.exists() else 0
+
+
 def verb_start(args: list[str]) -> dict[str, Any]:
-    """Start source | stage | sink, each in its own scope, joined by pipes (idempotent)."""
+    """Start source | stage | sink, each in its own scope, joined by pipes (idempotent); return
+    once items flow through, so no window or cause meets the processes still starting."""
     if running():
         return {"status": "ok", "already_running": True, "units": units()}
     if (
@@ -208,6 +216,7 @@ def verb_start(args: list[str]) -> dict[str, Any]:
     ):
         raise VerbError("a partial stub is running; run reset first")
     directory = run_dir()
+    earlier = items_at_sink(directory, 0)
     run_id = f"{time.time_ns()}"
     env = {**os.environ, "HOPBOUND_RUN_DIR": str(directory)}
     names = {p: f"{UNIT_PREFIX}{p}-{run_id}.scope" for p in PROCESSES}
@@ -232,6 +241,7 @@ def verb_start(args: list[str]) -> dict[str, Any]:
     for fd in (read1, write1, read2, write2):
         os.close(fd)
     wait_for(running, "the three stub scopes")
+    wait_for(lambda: items_at_sink(directory, earlier) >= FLOWING_ITEMS, "items at the sink")
     write_state({"run_id": run_id, "units": names, "stage_quota": ""})
     return {"status": "ok", "already_running": False, "units": sorted(names.values())}
 
