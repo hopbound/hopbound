@@ -5,13 +5,22 @@
 Each verb prints one JSON object with ``status`` (``ok`` or ``error``) and writes files only into
 ``$HOPBOUND_RUN_DIR``. Every stub process and every load runs in its own systemd user scope named
 ``hb-stub-*``, so this profile acts on the target from outside: ``stop`` and ``reset`` remove every
-such unit, ``inject`` and ``apply`` set the stage scope's CPU quota and its period.
+such unit.
 
-The injected quota binds on single items without building a queue: its budget per period is below
-the CPU time of one item, so an item is cut and finishes in the next period, while the quota stays
-above the stage's average demand (about 0.12 CPU: one item of about 1.2 ms every 10 ms). The
-period asked for is 5 ms; systemd lengthens it to 6.67 ms, because the kernel accepts no budget
-below 1 ms (``inject`` reports the values in force).
+The stage is started with 2.2 ms of work per item, one item every 10 ms: about 0.24 CPU.
+
+Two causes can be planted, each with a control that acts without removing it from the record:
+
+``stage cpu-quota [cut|slight]``: a CPU quota on the stage's scope. ``cut`` gives 1 ms per 3.5 ms:
+less than half an item's work, so every item is stopped at least once whatever its phase, while
+the quota stays above the average demand, so no queue builds. The kernel accepts no budget below
+1 ms and checks a running task at its 1 ms tick; less work than twice that would be cut only by
+chance. ``slight`` gives 3.15 ms per 3.5 ms, more than one item needs: no effect is expected.
+``stage-cpu-restore`` lifts the quota.
+
+``sink co-located-cpu``: a busy process pinned to one CPU, and the sink pinned to the same one, so
+the sink waits for the CPU with each item. ``isolate-sink`` moves the sink to the other CPUs; the
+busy process keeps running.
 """
 
 from __future__ import annotations
@@ -34,8 +43,10 @@ PROCESSES = ("source", "stage", "sink")
 UNIT_PREFIX = "hb-stub-"
 STATE_FILE = "stub-state.json"
 QUOTA = "CPUQuotaPerSecUSec"
-INJECTED_QUOTA = "15%"
-INJECTED_PERIOD = "5ms"
+QUOTA_LEVELS = MappingProxyType({"cut": ("28.6%", "3500us"), "slight": ("90%", "3500us")})
+STAGE_WORK_US = 2200
+NEIGHBOUR = "neighbour"  # the busy process that shares the sink's CPU
+NEIGHBOUR_READY_US = 100_000  # CPU time it has used before `inject` returns
 FLOWING_ITEMS = 20  # items at the sink before `start` returns: the interpreters have started
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 THROTTLE_COUNTERS = ("nr_periods", "nr_throttled", "throttled_usec")
@@ -110,10 +121,10 @@ def quota(unit: str) -> str:
     return call("systemctl", "--user", "show", "-p", QUOTA, "--value", unit).strip()
 
 
-def set_quota(unit: str, value: str) -> dict[str, Any]:
-    """Set (or, with an empty value, clear) the scope's CPU quota and period; return what systemd
+def set_quota(unit: str, level: str) -> dict[str, Any]:
+    """Set (or, with an empty level, clear) the scope's CPU quota and period; return what systemd
     reads back and the limit the kernel has in force (absent when there is none)."""
-    period = INJECTED_PERIOD if value else ""
+    value, period = QUOTA_LEVELS[level] if level else ("", "")
     settings = (f"CPUQuota={value}", f"CPUQuotaPeriodSec={period}")
     call("systemctl", "--user", "set-property", "--runtime", unit, *settings)
     limit = cgroup(unit) / "cpu.max"
@@ -132,6 +143,52 @@ def throttling(unit: str) -> dict[str, int]:
     text = (cgroup(unit) / "cpu.stat").read_text(encoding="utf-8")
     counters = dict(line.split() for line in text.splitlines())
     return {name: int(counters.get(name, 0)) for name in THROTTLE_COUNTERS}
+
+
+def processes(unit: str) -> list[str]:
+    """The scope's process ids."""
+    return (cgroup(unit) / "cgroup.procs").read_text(encoding="utf-8").split()
+
+
+def pin(unit: str, cpus: str) -> str:
+    """Restrict every process of a scope to a CPU list; return the list read back."""
+    for pid in processes(unit):
+        call("taskset", "--all-tasks", "--cpu-list", "--pid", cpus, pid)
+    allowed = {",".join(map(str, sorted(os.sched_getaffinity(int(p))))) for p in processes(unit)}
+    return " / ".join(sorted(allowed))
+
+
+def cpu_list(cpus: set[int]) -> str:
+    """A CPU set as ``taskset`` takes it."""
+    return ",".join(map(str, sorted(cpus)))
+
+
+def shared_cpu() -> int:
+    """The CPU the busy process and the sink share: the last one this session may use."""
+    return max(os.sched_getaffinity(0))
+
+
+def waited_us(unit: str) -> int:
+    """Time the scope's processes were ready to run but waited for a CPU (schedstat, field 2)."""
+    stats = [Path(f"/proc/{pid}/schedstat").read_text(encoding="utf-8") for pid in processes(unit)]
+    return sum(int(line.split()[1]) for line in stats) // 1000
+
+
+def used_us(unit: str) -> int:
+    """CPU time a scope has used."""
+    text = (cgroup(unit) / "cpu.stat").read_text(encoding="utf-8")
+    return int(dict(line.split() for line in text.splitlines())["usage_usec"])
+
+
+def parts() -> dict[str, dict[str, int]]:
+    """The target's own counters: the stage's throttling, the sink's waiting, and the busy
+    process's CPU time while it is planted."""
+    stage, sink, neighbour = unit_for("stage"), unit_for("sink"), unit_for(NEIGHBOUR)
+    return {
+        **({"stage": throttling(stage)} if stage else {}),
+        **({"sink": {"wait_us": waited_us(sink)}} if sink else {}),
+        **({NEIGHBOUR: {"cpu_usage_us": used_us(neighbour)}} if neighbour else {}),
+    }
 
 
 def load_state(unit: str) -> dict[str, Any]:
@@ -192,7 +249,9 @@ def verb_describe(args: list[str]) -> dict[str, Any]:
             "systemd": call("systemctl", "--version").splitlines()[0],
             "stress_ng": call("stress-ng", "--version").strip(),
             "loads": {f"{k}:{lvl}": " ".join(a) for k, lvl, a in LOAD_ARGS},
-            "injected_quota": f"{INJECTED_QUOTA} per {INJECTED_PERIOD}",
+            "stage_work_us": STAGE_WORK_US,
+            "quotas": {k: f"{q} per {p}" for k, (q, p) in QUOTA_LEVELS.items()},
+            "shared_cpu": shared_cpu(),
             "online_cpus": os.cpu_count(),
         },
     }
@@ -227,11 +286,13 @@ def verb_start(args: list[str]) -> dict[str, Any]:
         "stage": (read1, write2),
         "sink": (read2, subprocess.DEVNULL),
     }
+    options = {"stage": ["--work-us", str(STAGE_WORK_US)]}
     for process in PROCESSES:
         stdin, stdout = streams[process]
+        program = [sys.executable, str(TARGET / f"{process}.py"), *options.get(process, [])]
         with (directory / f"stub-{process}.err").open("ab") as err:
             subprocess.Popen(  # noqa: S603 -- DEV-001
-                scoped(names[process], [sys.executable, str(TARGET / f"{process}.py")]),  # noqa: S607 -- DEV-002
+                scoped(names[process], program),  # noqa: S607 -- DEV-002
                 stdin=stdin,
                 stdout=stdout,
                 stderr=err,
@@ -275,7 +336,7 @@ def verb_reset(args: list[str]) -> dict[str, Any]:
 
 def verb_status(args: list[str]) -> dict[str, Any]:
     """Whether the stub runs, its units, target state read back from systemd (with each load's
-    CPU use), and the stage's throttle counters."""
+    CPU use), and the target's own counters."""
     stage = unit_for("stage")
     return {
         "status": "ok",
@@ -285,7 +346,7 @@ def verb_status(args: list[str]) -> dict[str, Any]:
             "stage." + QUOTA: quota(stage) if stage else None,
             "loads": [load_state(u) for u in units(f"{UNIT_PREFIX}load-*")],
         },
-        "parts": {"stage": throttling(stage)} if stage else {},
+        "parts": parts(),
     }
 
 
@@ -320,46 +381,91 @@ def verb_stimulate(args: list[str]) -> dict[str, Any]:
     return {"status": "ok", "stimulus": "none (the stub emits on its own clock)"}
 
 
-def stage_unit() -> str:
-    """The running stage scope, or an error."""
-    unit = unit_for("stage")
+def scope_of(process: str) -> str:
+    """The running scope of a stub process, or an error."""
+    unit = unit_for(process)
     if unit is None:
         raise VerbError("the stub is not running")
     return unit
 
 
+def plant_neighbour() -> dict[str, Any]:
+    """Pin the sink to one CPU and start a busy process there; return once it is busy."""
+    if unit_for(NEIGHBOUR):
+        raise VerbError("sink co-located-cpu is already injected")
+    cpu = cpu_list({shared_cpu()})
+    sink_cpus = pin(scope_of("sink"), cpu)
+    unit = f"{UNIT_PREFIX}{NEIGHBOUR}-{time.time_ns()}.scope"
+    busy = ["stress-ng", "--cpu", "1", "--timeout", LOAD_SAFETY_TIMEOUT, "--quiet"]
+    with (run_dir() / "stub-neighbour.log").open("ab") as log:
+        subprocess.Popen(  # noqa: S603 -- DEV-001
+            scoped(unit, ["taskset", "--cpu-list", cpu, *busy]),  # noqa: S607 -- DEV-002
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+    wait_for(lambda: bool(units(unit)) and used_us(unit) > NEIGHBOUR_READY_US, f"{unit} to be busy")
+    return {"sink.cpus": sink_cpus, "neighbour": unit}
+
+
+def remove_neighbour() -> dict[str, Any]:
+    """Stop the busy process and give the sink back every CPU."""
+    unit = unit_for(NEIGHBOUR)
+    if unit:
+        call("systemctl", "--user", "stop", unit, ok_codes=(0, NOT_LOADED))
+    return {"sink.cpus": pin(scope_of("sink"), cpu_list(os.sched_getaffinity(0)))}
+
+
 def verb_inject(args: list[str]) -> dict[str, Any]:
-    """``inject stage cpu-quota``: cut the stage scope's CPU quota."""
-    if args != ["stage", "cpu-quota"]:
-        raise VerbError("usage: inject stage cpu-quota")
+    """``inject stage cpu-quota [cut|slight]`` or ``inject sink co-located-cpu``."""
+    if args == ["sink", "co-located-cpu"]:
+        return {"status": "ok", "observed": plant_neighbour()}
+    level = args[2] if args[2:] else "cut"
+    if args not in (["stage", "cpu-quota"], ["stage", "cpu-quota", level]) or (
+        level not in QUOTA_LEVELS
+    ):
+        raise VerbError("usage: inject stage cpu-quota [cut|slight] | inject sink co-located-cpu")
     state = read_state()
-    observed = set_quota(stage_unit(), INJECTED_QUOTA)
-    write_state({**state, "stage_quota": INJECTED_QUOTA})
+    observed = set_quota(scope_of("stage"), level)
+    write_state({**state, "stage_quota": level})
     return {"status": "ok", "observed": observed}
 
 
 def verb_apply(args: list[str]) -> dict[str, Any]:
-    """``apply stage-cpu-restore``: lift the stage scope's CPU quota (control)."""
+    """``apply stage-cpu-restore``: lift the stage's quota. ``apply isolate-sink``: keep the sink
+    off the CPU the busy process uses."""
+    if args == ["isolate-sink"]:
+        others = os.sched_getaffinity(0) - {shared_cpu()}
+        return {"status": "ok", "observed": {"sink.cpus": pin(scope_of("sink"), cpu_list(others))}}
     if args != ["stage-cpu-restore"]:
-        raise VerbError("usage: apply stage-cpu-restore")
+        raise VerbError("usage: apply stage-cpu-restore | apply isolate-sink")
     state = read_state()
-    observed = set_quota(stage_unit(), "")
+    observed = set_quota(scope_of("stage"), "")
     write_state({**state, "before_control": state.get("stage_quota", "")})
     return {"status": "ok", "observed": observed}
 
 
 def verb_revert(args: list[str]) -> dict[str, Any]:
-    """``revert stage cpu-quota`` undoes inject; ``revert stage-cpu-restore`` undoes the control."""
+    """Undo a cause (``stage cpu-quota``, ``sink co-located-cpu``) or a control
+    (``stage-cpu-restore``, ``isolate-sink``)."""
     state = read_state()
     if args == ["stage", "cpu-quota"]:
-        observed = set_quota(stage_unit(), "")
+        observed = set_quota(scope_of("stage"), "")
         write_state({**state, "stage_quota": ""})
     elif args == ["stage-cpu-restore"]:
-        before = str(state.get("before_control", ""))
-        observed = set_quota(stage_unit(), before)
+        observed = set_quota(scope_of("stage"), str(state.get("before_control", "")))
         write_state({key: value for key, value in state.items() if key != "before_control"})
+    elif args == ["sink", "co-located-cpu"]:
+        observed = remove_neighbour()
+    elif args == ["isolate-sink"]:
+        cpus = {shared_cpu()} if unit_for(NEIGHBOUR) else os.sched_getaffinity(0)
+        observed = {"sink.cpus": pin(scope_of("sink"), cpu_list(set(cpus)))}
     else:
-        raise VerbError("usage: revert stage cpu-quota | revert stage-cpu-restore")
+        raise VerbError(
+            "usage: revert stage cpu-quota | revert sink co-located-cpu | "
+            "revert stage-cpu-restore | revert isolate-sink"
+        )
     return {"status": "ok", "observed": observed}
 
 

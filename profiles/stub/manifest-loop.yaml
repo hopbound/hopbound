@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: the loop once, on a planted cause (the stage's CPU quota cut), on an idle host.
+# Five repetitions of 2 s (about 200 items) per arm. Every capture is tagged virtual.
+schema: hopbound/manifest/v0
+target: { profile: profiles/stub, version: 0.0.1 }
+chain: profiles/stub/chain.yaml
+port: profiles/stub/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 2
+arms:
+  - { id: control, condition: idle, cause: none }
+  - { id: candidate, condition: idle, cause: stage cpu-quota }
+repetitions: 5
+decision:
+  noise_rule: range
+  pass: [{ contract: stub-e2e, branch: main }]

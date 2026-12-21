@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import stat as mode
+import os
 import subprocess
 import time
 from collections.abc import Iterator
@@ -124,7 +125,28 @@ def test_reset_clears_an_abandoned_run(stub: Fixture, tmp_path: Path) -> None:
     assert stub.run("start", (), run).ok
     status = stub.run("status", (), run).data
     assert status["state"] == {"stage.CPUQuotaPerSecUSec": "infinity", "loads": []}
-    assert status["parts"] == {"stage": {"nr_periods": 0, "nr_throttled": 0, "throttled_usec": 0}}
+    assert status["parts"]["stage"] == {"nr_periods": 0, "nr_throttled": 0, "throttled_usec": 0}
+    assert set(status["parts"]) == {"stage", "sink"}  # no busy process left
+
+
+def test_the_sink_moves_off_the_busy_cpu_and_back(stub: Fixture, tmp_path: Path) -> None:
+    run = tmp_path / "target"
+    everywhere = ",".join(map(str, sorted(os.sched_getaffinity(0))))
+    assert stub.run("start", (), run).ok
+    planted = stub.run("inject", ("sink", "co-located-cpu"), run).data["observed"]
+    shared = planted["sink.cpus"]
+    assert shared == everywhere.split(",")[-1]
+    before = stub.run("status", (), run).data["parts"]
+    moved = stub.run("apply", ("isolate-sink",), run).data["observed"]["sink.cpus"]
+    assert shared not in moved.split(",")
+    time.sleep(1)
+    after = stub.run("status", (), run).data["parts"]  # the busy process keeps running
+    assert after["neighbour"]["cpu_usage_us"] > before["neighbour"]["cpu_usage_us"]
+    back = stub.run("revert", ("isolate-sink",), run).data["observed"]["sink.cpus"]
+    assert back == shared
+    undone = stub.run("revert", ("sink", "co-located-cpu"), run).data["observed"]
+    assert undone["sink.cpus"] == everywhere
+    assert len(stub_units()) == 3
 
 
 def test_the_cause_throttles_and_a_load_shows_its_cpu_use(stub: Fixture, tmp_path: Path) -> None:
@@ -133,7 +155,7 @@ def test_the_cause_throttles_and_a_load_shows_its_cpu_use(stub: Fixture, tmp_pat
     assert stub.run("load", ("cpu", "low"), run).ok
     injected = stub.run("inject", ("stage", "cpu-quota"), run)
     limit, period = map(int, injected.data["observed"]["stage.cpu.max"].split())
-    assert limit < 1200 and limit / period > 0.12  # below one item's CPU time, above the demand
+    assert 2 * limit < 2200 and limit / period > 0.24  # under half an item's work, over the demand
     before = stub.run("status", (), run).data
     time.sleep(1)
     after = stub.run("status", (), run).data

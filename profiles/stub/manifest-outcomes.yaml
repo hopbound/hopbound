@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: outcomes of the contract check, on an idle host. The arm with the stage's quota cut runs
+# under a condition the contract does not assume (outside); the busy condition is not run
+# (incomplete); the plain arm passes.
+schema: hopbound/manifest/v0
+target: { profile: profiles/stub, version: 0.0.1 }
+chain: profiles/stub/chain.yaml
+port: profiles/stub/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 2
+arms:
+  - { id: plain, condition: idle }
+  - { id: foreign, condition: quota-cut, cause: stage cpu-quota }
+repetitions: 1
+decision:
+  noise_rule: range
+  pass: [{ contract: stub-e2e, branch: main }]

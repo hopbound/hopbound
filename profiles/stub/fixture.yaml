@@ -21,5 +21,7 @@ loads:
   - { id: mem, levels: [idle, low, high], nominal: { low: 1, high: 2 } }
 injections:
   - { point: stage, kind: cpu-quota, effect: { part: stage, counter: nr_throttled } }
+  - { point: sink, kind: co-located-cpu, effect: { part: sink, counter: wait_us, at_least: 1000 } }
 controls:
-  - { id: stage-cpu-restore, hop: stage, description: "lift the stage scope's CPU quota" }
+  - { id: stage-cpu-restore, component: stage, description: "lift the stage scope's CPU quota" }
+  - { id: isolate-sink, component: sink, description: "keep the sink off the busy CPU" }

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: negative control of the loop. The candidate has no cause either, so there is no violation
+# and the loop must end without a verdict.
+schema: hopbound/manifest/v0
+target: { profile: profiles/stub, version: 0.0.1 }
+chain: profiles/stub/chain.yaml
+port: profiles/stub/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 2
+arms:
+  - { id: control, condition: idle, cause: none }
+  - { id: candidate, condition: idle, cause: none }
+repetitions: 3
+decision:
+  noise_rule: range
+  pass: [{ contract: stub-e2e, branch: main }]

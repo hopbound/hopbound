@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
 # Instrument: source -> stage -> sink, one branch, correlated by the in-band item id.
+# component: whose scheduling governs the hop; the wait in a pipe is the reader's.
 schema: hopbound/chain/v0
 path: { id: stub }
 definition: reaction_time
@@ -10,7 +11,7 @@ boundaries:
   - { id: b-stage-out, probe: p-stage, observed: true }
   - { id: b-sink, probe: p-sink, observed: true }
 hops:
-  - { id: pipe-in, from: b-emit, to: b-stage-in, branch: main, visibility: boundary }
-  - { id: stage, from: b-stage-in, to: b-stage-out, branch: main, visibility: boundary }
-  - { id: pipe-out, from: b-stage-out, to: b-sink, branch: main, visibility: boundary }
+  - { id: pipe-in, from: b-emit, to: b-stage-in, component: stage, branch: main, visibility: boundary }
+  - { id: stage, from: b-stage-in, to: b-stage-out, component: stage, branch: main, visibility: boundary }
+  - { id: pipe-out, from: b-stage-out, to: b-sink, component: sink, branch: main, visibility: boundary }
 correlation: { strategy: in-band, field: id }

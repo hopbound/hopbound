@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: the loop ten times on a planted cause, the stage's CPU quota cut. Each loop must start
+# from a contract failure, attribute the stage and end verified. Tagged virtual and self-test.
+schema: hopbound/manifest/v0
+target: { profile: profiles/stub, version: 0.0.1 }
+chain: profiles/stub/chain.yaml
+port: profiles/stub/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 2
+arms:
+  - { id: control, condition: idle, cause: none }
+  - { id: candidate, condition: idle, cause: stage cpu-quota }
+repetitions: 5
+decision:
+  noise_rule: range
+  pass: [{ contract: stub-e2e, branch: main }]
+selftest:
+  count: 10
+  expected_component: stage
+  # Written before the run, from the configuration: work w = 2.2 ms per item, budget b = 1.0 ms per
+  # period P = 3.5 ms, scheduler tick t = 1 ms. An item is stopped between ceil(w / (b + t)) - 1 = 1
+  # and ceil(w / b) - 1 = 2 times, each time for at most P. Band for the shift of the stage's p99:
+  # 0.5 x (P - b) = 1.25 ms to 2 x P = 7.0 ms. It catches a wrong unit, sign or hop, no more.
+  band: { low: { value: 1.25, unit: ms }, high: { value: 7.0, unit: ms } }
