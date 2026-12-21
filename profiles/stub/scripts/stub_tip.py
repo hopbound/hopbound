@@ -18,9 +18,10 @@ the quota stays above the average demand, so no queue builds. The kernel accepts
 chance. ``slight`` gives 3.15 ms per 3.5 ms, more than one item needs: no effect is expected.
 ``stage-cpu-restore`` lifts the quota.
 
-``sink co-located-cpu``: a busy process pinned to one CPU, and the sink pinned to the same one, so
-the sink waits for the CPU with each item. ``isolate-sink`` moves the sink to the other CPUs; the
-busy process keeps running.
+``sink co-located-cpu``: four busy workers pinned to one CPU, and the sink pinned to the same one,
+so the sink has to wait for the CPU. One worker is too weak a cause: the sink sleeps most of the
+time and, on waking, usually gets the CPU at once. Nothing about the sink's scheduling class is
+changed. ``isolate-sink`` moves the sink to the other CPUs; the workers keep running.
 """
 
 from __future__ import annotations
@@ -45,7 +46,8 @@ STATE_FILE = "stub-state.json"
 QUOTA = "CPUQuotaPerSecUSec"
 QUOTA_LEVELS = MappingProxyType({"cut": ("28.6%", "3500us"), "slight": ("90%", "3500us")})
 STAGE_WORK_US = 2200
-NEIGHBOUR = "neighbour"  # the busy process that shares the sink's CPU
+NEIGHBOUR = "neighbour"  # the busy workers that share the sink's CPU
+NEIGHBOUR_WORKERS = 4
 NEIGHBOUR_READY_US = 100_000  # CPU time it has used before `inject` returns
 FLOWING_ITEMS = 20  # items at the sink before `start` returns: the interpreters have started
 CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -164,7 +166,7 @@ def cpu_list(cpus: set[int]) -> str:
 
 
 def shared_cpu() -> int:
-    """The CPU the busy process and the sink share: the last one this session may use."""
+    """The CPU the busy workers and the sink share: the last one this session may use."""
     return max(os.sched_getaffinity(0))
 
 
@@ -252,6 +254,7 @@ def verb_describe(args: list[str]) -> dict[str, Any]:
             "stage_work_us": STAGE_WORK_US,
             "quotas": {k: f"{q} per {p}" for k, (q, p) in QUOTA_LEVELS.items()},
             "shared_cpu": shared_cpu(),
+            "neighbour_workers": NEIGHBOUR_WORKERS,
             "online_cpus": os.cpu_count(),
         },
     }
@@ -390,13 +393,20 @@ def scope_of(process: str) -> str:
 
 
 def plant_neighbour() -> dict[str, Any]:
-    """Pin the sink to one CPU and start a busy process there; return once it is busy."""
+    """Pin the sink to one CPU and start the busy workers there; return once they are busy."""
     if unit_for(NEIGHBOUR):
         raise VerbError("sink co-located-cpu is already injected")
     cpu = cpu_list({shared_cpu()})
     sink_cpus = pin(scope_of("sink"), cpu)
     unit = f"{UNIT_PREFIX}{NEIGHBOUR}-{time.time_ns()}.scope"
-    busy = ["stress-ng", "--cpu", "1", "--timeout", LOAD_SAFETY_TIMEOUT, "--quiet"]
+    busy = [
+        "stress-ng",
+        "--cpu",
+        str(NEIGHBOUR_WORKERS),
+        "--timeout",
+        LOAD_SAFETY_TIMEOUT,
+        "--quiet",
+    ]
     with (run_dir() / "stub-neighbour.log").open("ab") as log:
         subprocess.Popen(  # noqa: S603 -- DEV-001
             scoped(unit, ["taskset", "--cpu-list", cpu, *busy]),  # noqa: S607 -- DEV-002
@@ -410,7 +420,7 @@ def plant_neighbour() -> dict[str, Any]:
 
 
 def remove_neighbour() -> dict[str, Any]:
-    """Stop the busy process and give the sink back every CPU."""
+    """Stop the busy workers and give the sink back every CPU."""
     unit = unit_for(NEIGHBOUR)
     if unit:
         call("systemctl", "--user", "stop", unit, ok_codes=(0, NOT_LOADED))
@@ -434,7 +444,7 @@ def verb_inject(args: list[str]) -> dict[str, Any]:
 
 def verb_apply(args: list[str]) -> dict[str, Any]:
     """``apply stage-cpu-restore``: lift the stage's quota. ``apply isolate-sink``: keep the sink
-    off the CPU the busy process uses."""
+    off the CPU the busy workers use."""
     if args == ["isolate-sink"]:
         others = os.sched_getaffinity(0) - {shared_cpu()}
         return {"status": "ok", "observed": {"sink.cpus": pin(scope_of("sink"), cpu_list(others))}}

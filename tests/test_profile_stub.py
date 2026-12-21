@@ -25,6 +25,7 @@ def test_profile_has_every_file() -> None:
         "manifest-loop.yaml",
         "manifest-no-violation.yaml",
         "manifest-outcomes.yaml",
+        "manifest-selftest-neighbour.yaml",
         "manifest-selftest-quota.yaml",
         "manifest-selftest-slight.yaml",
         "manifest.yaml",
