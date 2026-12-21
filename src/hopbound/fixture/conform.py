@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
+from hopbound.fixture.runner import ActionResult, Fixture, FixtureError, says_running
 from hopbound.instrument import conformance
 from hopbound.instrument.capture import Options, Target, capture
 from hopbound.instrument.files import HopboundFileError, check, dump_json, load
@@ -281,6 +281,7 @@ def _bundle(session: Session) -> Path:
         options = Options(
             during=lambda: _record(session.act("stimulate")) if stimulate else [],
             after=lambda: _record(session.act("stop")),
+            running=lambda: says_running(session.act("status").data),
         )
         capture(Target(probes, chain, session.run_dir), CONFORM_WINDOW_S, out, options)
     except (HopboundFileError, FixtureError) as exc:

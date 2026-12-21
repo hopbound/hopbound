@@ -10,8 +10,13 @@ made read-only.
 
 Probes finalised at ``stop`` (``finalized_by: stop``): their file is complete only after the
 target stops, so the caller runs the fixture's ``stop`` in the ``after`` hook, before the copy.
-Such a probe may arm on the recorded fallback (``armed_at_read``): it is then recorded as armed,
-and the fallback and its reason are calibration reasons (verdict at best ``degraded``).
+Its clock is asserted when that file is read: a file refused then makes the verdict ``fail``.
+Any other probe may arm on the recorded fallback (``armed_at_read``): it is then recorded as
+armed, and the fallback and its reason are calibration reasons (verdict at best ``degraded``).
+
+A target that stopped running is not measured. When ``Options.running`` can tell, it is asked
+right before the window (not running: refused) and right after it, before ``after`` (not running:
+verdict ``fail``).
 
 Clock pairs: a non-reference clock is paired through a probe of source ``pairs`` in a domain on
 that clock. The pairs obtained before and after the window are written into ``raw/`` (one JSON
@@ -51,6 +56,7 @@ THERMAL_LIMIT_MILLI_C = 10_000  # 10 degC, declared threshold, not tuned
 READ_ONLY = 0o444
 NS_PER_S = 1_000_000_000
 DEFAULT_TAGS = ("virtual",)
+STOPPED = "the target was not running at the end of the window"
 REFERENCE_CLOCKS = MappingProxyType({"host-mono": time.CLOCK_MONOTONIC})
 
 EnvReader = Callable[[], dict[str, Any]]
@@ -173,6 +179,7 @@ class Observation:
     fixture_actions: list[dict[str, Any]] = field(default_factory=list)
     tags: Sequence[str] = DEFAULT_TAGS
     created: str | None = None
+    stopped: bool = False  # the target was seen not running right after the window
 
 
 VERDICT_FIELDS = ("boot_id", "kernel", "governor", "smt")
@@ -206,9 +213,12 @@ def verdict(
     env_post: Mapping[str, Any],
     mappings: Sequence[Mapping[str, Any]],
     probes: Mapping[str, Mapping[str, Any]],
+    failures: Sequence[str] = (),
 ) -> tuple[str, list[str]]:
-    """The calibration verdict and its reasons (rules fixed by the spec, in this order)."""
+    """The calibration verdict and its reasons (rules fixed by the spec, in this order).
+    ``failures``: what else, seen by the caller, makes the verdict ``fail``."""
     fail = [f"{k} changed" for k in ("boot_id", "kernel") if env_pre.get(k) != env_post.get(k)]
+    fail += failures
     if fail:
         return "fail", fail
     reasons = [f"{k} changed" for k in ("governor", "smt") if env_pre.get(k) != env_post.get(k)]
@@ -316,6 +326,7 @@ def assemble(
             }
         )
     no_pairs: list[str] = []
+    failures = [STOPPED] if obs.stopped else []
     if chain is not None:
         decoded = decode(out, bundle, res_ref)
         counts = {
@@ -330,6 +341,11 @@ def assemble(
         }
         bundle["clocks"] = [decoded.maps[c].entry() for c in sorted(decoded.maps)]
         no_pairs = list(decoded.no_pairs)
+        failures += [
+            f"probe {p} refused at read: {why}"
+            for p, why in sorted(decoded.refused.items())
+            if by_id[p].get("finalized_by") == "stop"
+        ]
     else:
         counts = {}
         bundle["clocks"] = []
@@ -345,7 +361,7 @@ def assemble(
     bundle["counts"] = counts
     armed = {p: "armed" if s == ARMED_AT_READ else s for p, s in obs.armed.items()}
     cal_probes = {p: {**counts[p], "armed": armed.get(p, "not_armed")} for p in sorted(counts)}
-    result, reasons = verdict(obs.env_pre, obs.env_post, mappings, cal_probes)
+    result, reasons = verdict(obs.env_pre, obs.env_post, mappings, cal_probes, failures)
     fallbacks = [
         f"probe {p} armed on the fallback: clock not asserted at arm time; asserted at read"
         for p, s in sorted(obs.armed.items())
@@ -399,10 +415,12 @@ class Target:
 
 @dataclass
 class Options:
-    """Fixture actions inside and right after the window, seams and provenance tags."""
+    """Fixture actions inside and right after the window, whether the target runs (None: it does
+    not say), seams and provenance tags."""
 
     during: Hook | None = None
     after: Hook | None = None
+    running: Callable[[], bool | None] = lambda: None
     seams: Seams = field(default_factory=Seams)
     tags: Sequence[str] = DEFAULT_TAGS
 
@@ -448,6 +466,8 @@ def capture(
         raise CaptureRefused(
             f"probe(s) not armed before the window: {', '.join(named)}; window not opened"
         )
+    if options.running() is False:
+        raise CaptureRefused("the target is not running; window not opened")
     # the window
     start = seams.clock()
     actions = options.during() if options.during else []
@@ -455,6 +475,7 @@ def capture(
     if remaining > 0:
         seams.sleep(remaining)
     end = seams.clock()
+    stopped = options.running() is False
     actions += options.after() if options.after else []
     # after the window: clock pairing, environment (counts come from decoding the copied files)
     for probe in pair_probes:
@@ -465,4 +486,5 @@ def capture(
     obs = Observation(
         (start, end), floor, env_pre, env_post, armed, files, pairs, actions, options.tags
     )
+    obs.stopped = stopped
     return assemble(out, probes, target.chain, obs)

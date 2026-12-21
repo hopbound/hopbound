@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,12 @@ class ActionResult:
     def ok(self) -> bool:
         """True when the script exited 0 and reported ``status: ok``."""
         return self.returncode == 0 and self.data.get("status") == "ok"
+
+
+def says_running(status: Mapping[str, Any]) -> bool | None:
+    """What a ``status`` result reports about the target; None when it does not say."""
+    running = status.get("running")
+    return running if isinstance(running, bool) else None
 
 
 @dataclass(frozen=True)

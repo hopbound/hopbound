@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +66,7 @@ class Decoded:
     maps: Mapping[str, ClockMap]
     calibrated: Mapping[str, Calibrated]
     no_pairs: tuple[str, ...] = ()
+    refused: Mapping[str, str] = field(default_factory=dict)  # probe -> why its file is refused
 
 
 def sha256_file(path: Path) -> str:
@@ -226,6 +227,7 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
     events: list[Event] = []
     counts: dict[str, Counts] = {}
     no_pairs: set[str] = set()
+    refused: dict[str, str] = {}
     for probe in probes["probes"]:
         if probe["source"] not in ADAPTERS or probe["id"] not in raws:
             continue
@@ -233,6 +235,9 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         placed: dict[str, list[Event]] = {"in": [], "out": [], "out_of_span": [], "no_pairs": []}
         for event in adapter.read(raws[probe["id"]], chain, probe):
             placed[window.place(event)].append(event)
+        why = getattr(adapter, "refused", None)
+        if why is not None:
+            refused[probe["id"]] = why
         no_pairs.update(e.clock for e in placed["no_pairs"])
         kept, repeats = _first_only(placed["in"])
         lost = adapter.lost + repeats + (_gaps(kept) if in_band else 0)
@@ -241,7 +246,13 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         )
         events.extend(kept)
     return Decoded(
-        probes["reference_clock"], tuple(events), counts, maps, calibrated, tuple(sorted(no_pairs))
+        probes["reference_clock"],
+        tuple(events),
+        counts,
+        maps,
+        calibrated,
+        tuple(sorted(no_pairs)),
+        refused,
     )
 
 

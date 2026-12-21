@@ -527,15 +527,27 @@ def arm_ros2_chain_explained(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[str, str]:
-    """Arm a probe finalised at ``stop``: assert the clock from the live CTF metadata.
+    """Arm on the live CTF trace.
 
-    ``armed`` when every clock block is monotonic at 1 GHz; ``not_armed`` at once when one is
-    not; when no clock block is on disk within the bound, the recorded fallback: ``armed_at_read``
-    if the trace directory exists (the header's clock is then asserted by ``read``), else
-    ``not_armed``.
+    A probe finalised at ``stop``: ``armed`` as soon as the trace directory exists, ``not_armed``
+    when it does not within the bound. Its metadata is looked at once: a clock block that is there
+    and wrong is ``not_armed``; none is the normal case, since a live session's metadata is empty.
+    The clock is asserted at read, from the converter's header.
+
+    Any other probe: ``armed`` when every clock block is monotonic at 1 GHz; ``not_armed`` at once
+    when one is not; when no clock block is on disk within the bound, the recorded fallback:
+    ``armed_at_read`` if the trace directory exists (the header's clock is then asserted by
+    ``read``), else ``not_armed``.
     """
     trace = ros2_trace_dir(path, probe)
     deadline = clock() + bound_s
+    if probe.get("finalized_by") == "stop":
+        while not trace.is_dir():
+            if clock() >= deadline:
+                return "not_armed", f"trace directory {trace} absent after {bound_s:g} s"
+            sleep(ROS2_ARM_POLL_S)
+        state, reason = ros2_arm_state(trace)
+        return state or "armed", reason
     while True:
         state, reason = ros2_arm_state(trace)
         if state is not None:

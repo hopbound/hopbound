@@ -471,6 +471,41 @@ def test_metadata_absent_within_the_bound_takes_the_recorded_fallback(tmp_path: 
     assert adapter.refused is not None
 
 
+FINALIZED = {**PROBE, "finalized_by": "stop"}
+
+
+@pytest.mark.parametrize("metadata", [None, b"", packets(tsdl())])
+def test_finalized_by_stop_arms_on_the_directory_without_waiting(
+    tmp_path: Path, metadata: bytes | None
+) -> None:
+    fake = FakeTime()
+    path = live(tmp_path, metadata)
+    assert arm_ros2_chain_explained(path, FINALIZED, 10, fake.clock, fake.sleep)[0] == "armed"
+    assert fake.sleeps == []
+
+
+def test_finalized_by_stop_refuses_a_wrong_clock_that_is_there(tmp_path: Path) -> None:
+    fake = FakeTime()
+    path = live(tmp_path, packets(tsdl(name="realtime")))
+    state, reason = arm_ros2_chain_explained(path, FINALIZED, 10, fake.clock, fake.sleep)
+    assert (state, "'realtime'" in reason, fake.sleeps) == ("not_armed", True, [])
+
+
+def test_finalized_by_stop_waits_for_the_directory_within_the_bound(tmp_path: Path) -> None:
+    fake, path = FakeTime(), tmp_path / "ros2.jsonl"
+    state, reason = arm_ros2_chain_explained(path, FINALIZED, 10, fake.clock, fake.sleep)
+    assert (state, "absent after 10 s" in reason) == ("not_armed", True)
+    assert 10 <= fake.now < 11
+
+    def appears(s: float) -> None:
+        fake.sleep(s)
+        if fake.now >= 13:
+            live(tmp_path, None)
+
+    assert arm_ros2_chain_explained(path, FINALIZED, 10, fake.clock, appears)[0] == "armed"
+    assert 13 <= fake.now < 14
+
+
 def test_no_trace_directory_is_not_armed(tmp_path: Path) -> None:
     fake = FakeTime()
     state, reason = arm_ros2_chain_explained(

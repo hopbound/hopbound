@@ -7,7 +7,9 @@ Per arm and repetition: ``reset`` (a fresh target), ``start``, ``load`` as decla
 when the arm names a cause, ``apply`` when a control is asked for, ``capture``, then the control
 and the cause reverted and ``stop``, whatever happened. ``status`` is read right before and right
 after the window (outside it): from its load entries comes the evidence that each aggressor
-really ran, from its ``parts`` the target's own counters over the window.
+really ran, from its ``parts`` the target's own counters over the window, and from ``running``
+that there was a target to measure: one that is down before the window is refused, one that is
+down after it fails the capture.
 
 After the captures, every contract of the profile is checked (``compliance.json``, and the
 record's ``compliance``). A capture whose calibration verdict is ``fail`` stops the run: its rows
@@ -27,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
+from hopbound.fixture.runner import ActionResult, Fixture, FixtureError, says_running
 from hopbound.instrument.capture import (
     Options,
     Seams,
@@ -241,10 +243,8 @@ class _Stage:
         return _ok(self.ctx.fixture.run(verb, args, self.run_dir))
 
     def read(self) -> Reading:
-        """``status`` now; empty for a fixture with nothing to report (no loads, no causes)."""
-        spec = self.ctx.fixture.spec
-        useful = spec.get("loads") or spec.get("injections")
-        data = self.act("status").data if useful and self.ctx.fixture.offers("status") else {}
+        """``status`` now; empty for a fixture that does not offer it."""
+        data = self.act("status").data if self.ctx.fixture.offers("status") else {}
         return Reading(time.monotonic_ns(), data)
 
     def set_up(self, active: Mapping[str, str], cause: str, control: str | None) -> None:
@@ -297,20 +297,28 @@ def take(ctx: Context, arm: Mapping[str, Any], place: Place, where: str) -> Take
     stage = _Stage(ctx, out / "target")
     readings: list[Reading] = []
 
-    def after() -> list[dict[str, Any]]:
-        """Right after the window; probes finalised at stop need the stop before the copy."""
+    def running() -> bool | None:
+        """Right before and right after the window; the readings also serve the evidence."""
         readings.append(stage.read())
+        return says_running(readings[-1].data)
+
+    def after() -> list[dict[str, Any]]:
+        """Probes finalised at stop need the stop before the copy."""
         return stage.wind_down() if finalized_by_stop(target.probes) else []
 
     stage.act("reset")
     try:
         stage.set_up(issued, cause, place.control)
-        readings.append(stage.read())
         bundle = capture(
             Target(target.probes, target.chain, stage.run_dir),
             float(plan.effective["capture_s"]),
             out / "bundle",
-            Options(after=after, seams=ctx.options.seams, tags=plan.effective["provenance"]),
+            Options(
+                after=after,
+                running=running,
+                seams=ctx.options.seams,
+                tags=plan.effective["provenance"],
+            ),
         )
     finally:
         stage.wind_down()

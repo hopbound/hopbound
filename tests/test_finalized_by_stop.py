@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
 """Probes finalised at ``stop``: ``run`` and ``capture`` stop the target before the copy; arming
-asserts the clock from live CTF metadata or takes the recorded fallback; profiles without such a
-probe behave as before."""
+needs the trace directory only, and the clock is asserted when the file is read; profiles without
+such a probe behave as before."""
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 from typing import Any
@@ -14,8 +15,9 @@ import pytest
 import yaml
 
 from hopbound.cli import main
-from hopbound.instrument.adapters import ARMED_AT_READ
 from hopbound.fixture.runner import Fixture
+from hopbound.instrument import adapters
+from hopbound.instrument.adapters import arm_ros2_chain_explained
 from hopbound.instrument.capture import (
     CaptureRefused,
     Options,
@@ -24,10 +26,10 @@ from hopbound.instrument.capture import (
     capture,
     finalized_by_stop,
 )
-from hopbound.instrument.decode import render
-from hopbound.instrument.files import load
+from hopbound.instrument.decode import render, write_outputs
+from hopbound.instrument.files import HopboundFileError, load
 from hopbound.method.plan import load_plan
-from hopbound.method.run import run
+from hopbound.method.run import CalibrationFailed, run
 from instrument_support import fake_seams, ticking_clock
 from test_method import SHEBANG, fake_options, fake_profile, manifest
 from test_ros2_chain import BOUNDARIES, STAGES, init_lines, item, tsdl
@@ -50,7 +52,7 @@ STOP = LOG + (
     "    f.write(open('trace.jsonl').read())\n"
     "print(json.dumps({'status': 'ok'}))\n"
 )
-PROBES = {
+PROBES: dict[str, Any] = {
     "schema": "hopbound/probes/v0",
     "target": {"name": "fake-ros2", "version": "0"},
     "reference_clock": "host-mono",
@@ -127,6 +129,20 @@ def test_run_stops_before_the_copy_and_only_once(tmp_path: Path) -> None:
     assert rows[0]["status"] == "complete"
     assert len(rows[0]["hops"]) == len(BOUNDARIES) - 1
     assert record["captures"][0]["calibration"]["verdict"] == "ok"
+
+
+def test_the_target_is_asked_before_it_is_stopped(tmp_path: Path) -> None:
+    """``status`` here says what is true: running until ``stop``, which writes the probe file."""
+    profile = ros2_profile(tmp_path)
+    status = (
+        "import json, os\n"
+        "stopped = os.path.exists(os.path.join(os.environ['HOPBOUND_RUN_DIR'], 'ros2.jsonl'))\n"
+        "print(json.dumps({'status': 'ok', 'running': not stopped}))\n"
+    )
+    (profile / "scripts" / "status").write_text(SHEBANG + status, encoding="utf-8")
+    plan = load_plan(manifest(tmp_path, profile, loads=[], arms=[{"id": "R0"}], repetitions=1))
+    record = run(plan, tmp_path / "out", fake_options())
+    assert record["captures"][0]["calibration"] == {"verdict": "ok", "reasons": []}
 
 
 def test_run_without_finalized_probe_stops_after_the_ledger_as_before(tmp_path: Path) -> None:
@@ -209,40 +225,78 @@ def test_non_monotonic_metadata_refused_at_arm_time_with_the_reason(tmp_path: Pa
     assert not (tmp_path / "b").exists()
 
 
-def test_fallback_arm_is_recorded_and_degrades_then_the_header_is_checked_at_read(
-    tmp_path: Path,
-) -> None:
+def captured(tmp_path: Path, clock_name: str, probes: dict[str, Any]) -> dict[str, Any]:
+    """One capture as on a live target: at arm time the trace directory has no metadata."""
     profile = ros2_profile(tmp_path)
     run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    (run_dir / "ros2.jsonl").write_text(
-        (profile / "trace.jsonl").read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    seams = fake_seams(armed=ARMED_AT_READ, clock=ticking_clock(1_000_000, 1_000_000))
-    bundle = capture(_target(profile, run_dir), 1e-6, tmp_path / "b", Options(seams=seams))
-    calibration = bundle["calibration"]
-    assert calibration["probes"]["p-ros2"]["armed"] == "armed"
-    assert calibration["verdict"] == "degraded"
-    assert calibration["reasons"] == [
-        "probe p-ros2 armed on the fallback: clock not asserted at arm time; asserted at read"
-    ]
-    assert bundle["counts"]["p-ros2"]["events"] == len(BOUNDARIES)
-    # the same fallback with a non-monotonic header: every line lost at read time
+    (run_dir / "ctf" / "s").mkdir(parents=True)
     lines = (profile / "trace.jsonl").read_text(encoding="utf-8").splitlines()
     head: dict[str, Any] = json.loads(lines[0])
-    head["clock"]["name"] = "realtime"
-    run2 = tmp_path / "run2"
-    run2.mkdir()
-    (run2 / "ros2.jsonl").write_text(
-        "\n".join([json.dumps(head), *lines[1:]]) + "\n", encoding="utf-8"
+    head["clock"]["name"] = clock_name
+    text = "\n".join([json.dumps(head), *lines[1:]]) + "\n"
+    (run_dir / "ros2.jsonl").write_text(text, encoding="utf-8")
+    seams = fake_seams(clock=ticking_clock(1_000_000, 1_000_000))
+    seams.arm = arm_check
+    target = Target(probes, load(profile / "chain.yaml", expect="chain").data, run_dir)
+    return capture(target, 1e-6, tmp_path / "b", Options(seams=seams))
+
+
+def test_metadata_empty_until_stop_is_the_normal_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_wait(_s: float) -> None:
+        raise AssertionError("waited")
+
+    explained = functools.partial(arm_ros2_chain_explained, sleep=no_wait)
+    monkeypatch.setattr(adapters, "arm_ros2_chain_explained", explained)
+    bundle = captured(tmp_path, "monotonic", PROBES)
+    assert bundle["calibration"]["verdict"] == "ok"
+    assert bundle["calibration"]["reasons"] == []
+    assert bundle["calibration"]["probes"]["p-ros2"]["armed"] == "armed"
+    assert bundle["counts"]["p-ros2"]["events"] == len(BOUNDARIES)
+
+
+REFUSED = (
+    "probe p-ros2 refused at read: clock class 'realtime' at 1000000000 Hz; "
+    "needs 'monotonic' at 1000000000 Hz"
+)
+
+
+def test_a_wrong_clock_found_at_read_fails_and_gives_no_ledger(tmp_path: Path) -> None:
+    calibration = captured(tmp_path, "realtime", PROBES)["calibration"]
+    assert calibration["verdict"] == "fail"
+    assert calibration["reasons"] == [REFUSED]
+    assert calibration["probes"]["p-ros2"]["events"] == 0
+    with pytest.raises(HopboundFileError, match="calibration verdict fail: probe p-ros2 refused"):
+        write_outputs(tmp_path / "b")
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def test_a_wrong_clock_at_read_makes_the_contract_a_failed_check(tmp_path: Path) -> None:
+    profile = ros2_profile(tmp_path)
+    trace = profile / "trace.jsonl"
+    trace.write_text(
+        trace.read_text(encoding="utf-8").replace('"monotonic"', '"realtime"', 1), encoding="utf-8"
     )
-    seams2 = fake_seams(armed=ARMED_AT_READ, clock=ticking_clock(1_000_000, 1_000_000))
-    refused = capture(_target(profile, run2), 1e-6, tmp_path / "b2", Options(seams=seams2))
-    assert refused["counts"]["p-ros2"] == {
-        "events": 0,
-        "lost": len(lines),
-        "out_of_span": 0,
-        "no_pairs": 0,
-        "silent": True,
-    }
-    assert "probe p-ros2 silent" in refused["calibration"]["reasons"]
+    (profile / "metadata.tsdl").write_text("", encoding="utf-8")  # as a live session leaves it
+    arms = [{"id": "R0", "condition": "idle"}]
+    plan = load_plan(manifest(tmp_path, profile, loads=[], arms=arms, repetitions=1))
+    with pytest.raises(CalibrationFailed, match="refused at read"):
+        run(plan, tmp_path / "out", fake_options())
+    rows = json.loads((tmp_path / "out" / "compliance.json").read_text(encoding="utf-8"))
+    assert {r["condition"]: r["verdict"] for r in rows["compliance"]}["idle"] == "failed check"
+    assert not (tmp_path / "out" / "record.json").exists()
+
+
+def test_a_probe_not_finalized_by_stop_keeps_the_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = {k: v for k, v in PROBES["probes"][0].items() if k != "finalized_by"}
+    short = functools.partial(arm_ros2_chain_explained, bound_s=0)
+    monkeypatch.setattr(adapters, "arm_ros2_chain_explained", short)
+    calibration = captured(tmp_path, "realtime", {**PROBES, "probes": [probe]})["calibration"]
+    assert calibration["verdict"] == "degraded"
+    assert calibration["reasons"][0] == "probe p-ros2 silent"
+    assert calibration["reasons"][-1] == (
+        "probe p-ros2 armed on the fallback: clock not asserted at arm time; asserted at read"
+    )

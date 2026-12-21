@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from hopbound.fixture.conform import conform_profile, passed, write_results
-from hopbound.fixture.runner import ActionResult, Fixture, FixtureError
+from hopbound.fixture.runner import ActionResult, Fixture, FixtureError, says_running
 from hopbound.instrument import comply, stat
 from hopbound.instrument.capture import Options, Target, capture, finalized_by_stop
 from hopbound.instrument.decode import write_outputs
@@ -117,7 +117,8 @@ def _capture(args: argparse.Namespace) -> int:
             raise HopboundFileError(f"--load takes <aggressor>:<level>, got '{spec}'")
         loads.append((aggressor, level))
     finalized = finalized_by_stop(probes)
-    fixture = Fixture.load(profile) if (args.stimulate or loads or finalized) else None
+    needed = args.stimulate or loads or finalized
+    fixture = Fixture.load(profile) if needed or run_dir is not None else None
     if (args.stimulate or loads) and (fixture is None or run_dir is None):
         raise HopboundFileError(
             "--stimulate and --load need the profile's fixture and a run directory"
@@ -147,8 +148,16 @@ def _capture(args: argparse.Namespace) -> int:
             done += _actions(fixture.run("stop", (), run_dir))
         return done
 
+    def running() -> bool | None:
+        if fixture is None or run_dir is None or not fixture.offers("status"):
+            return None
+        result = fixture.run("status", (), run_dir)
+        _actions(result)  # a status that fails is an error
+        return says_running(result.data)
+
     out = Path(args.out)
-    bundle = capture(Target(probes, chain, run_dir), args.window, out, Options(during, after))
+    options = Options(during, after, running)
+    bundle = capture(Target(probes, chain, run_dir), args.window, out, options)
     calibration = bundle["calibration"]
     print(
         f"calibration: {calibration['verdict']}"
