@@ -173,6 +173,11 @@ def _counter(status: Mapping[str, Any], effect: Mapping[str, str]) -> int:
     return value
 
 
+def _shows(probe: Mapping[str, Any], effect: Mapping[str, Any]) -> bool:
+    """The cause is at work: its counter moved by at least what the profile declares (default 1)."""
+    return bool(probe["moved"] >= effect.get("at_least", 1))
+
+
 def _probe(session: Session, effect: Mapping[str, str]) -> dict[str, Any]:
     """How far the effect's counter moves over one probe window, and the state read back."""
     before = _counter(session.act("status").data, effect)
@@ -198,42 +203,44 @@ def _inject_revert(session: Session) -> tuple[bool, dict[str, Any]]:
             trip["error"] = "the injection declares no effect to observe"
             continue
         trip["after"] = _probe(session, effect)
-        moved = trip["during"]["moved"] > 0 and trip["after"]["moved"] == 0
+        moved = _shows(trip["during"], effect) and not _shows(trip["after"], effect)
         trip["observed"] = did and undid and moved
     session.act("stop")
     return bool(trips) and all(t["observed"] for t in trips), {"round_trips": trips}
 
 
 def _apply_revert(session: Session) -> tuple[bool, dict[str, Any]]:
-    """A control is judged with the first declared injection active: applied, it stops the
-    cause's counter; reverted, the counter moves again."""
+    """A control is judged with a cause active, the one injected at the control's component (else
+    the first declared): applied, it stops the cause's counter; reverted, the counter moves."""
     _offered(session, "controls", ("apply", "revert"))
     injections = [i for i in session.fixture.spec.get("injections", []) if "effect" in i]
     if not injections:
         return False, {"error": "no injection with a declared effect to judge a control by"}
-    cause, effect = (injections[0]["point"], injections[0]["kind"]), injections[0]["effect"]
     trips = []
     session.act("start")
-    session.act("inject", *cause)
     for control in session.fixture.spec.get("controls", []):
+        at = [i for i in injections if i["point"] == control.get("component")]
+        chosen = (at or injections)[0]
+        cause, effect = (chosen["point"], chosen["kind"]), chosen["effect"]
+        session.act("inject", *cause)
         did = session.act("apply", control["id"]).ok
         during = _probe(session, effect)
         undid = session.act("revert", control["id"]).ok
         after = _probe(session, effect)
-        observed = did and undid and during["moved"] == 0 and after["moved"] > 0
+        session.act("revert", *cause)
+        observed = did and undid and not _shows(during, effect) and _shows(after, effect)
         trips.append(
             {
                 "action": ["apply", control["id"]],
+                "with_injection": list(cause),
                 "effect": effect,
                 "during": during,
                 "after": after,
                 "observed": observed,
             }
         )
-    session.act("revert", *cause)
     session.act("stop")
-    passed = bool(trips) and all(t["observed"] for t in trips)
-    return passed, {"with_injection": list(cause), "round_trips": trips}
+    return bool(trips) and all(t["observed"] for t in trips), {"round_trips": trips}
 
 
 def _loads(session: Session) -> tuple[bool, dict[str, Any]]:

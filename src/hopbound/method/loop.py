@@ -5,8 +5,9 @@
 The manifest has two arms under one condition: ``control`` (``cause: none``) and ``candidate``
 (with a cause). When the candidate fails a contract of ``decision.pass``, the hops of that
 contract's span are compared between the two arms; the hop with the largest shift beyond the
-noise rule is attributed, the control the profile declares for that hop is applied with the
-cause still present (the ``verify`` arm), and every contract is checked again.
+noise rule is attributed, together with the component whose scheduling governs it (a transfer's
+wait belongs to its consumer), the control the profile declares for that component is applied with
+the cause still present (the ``verify`` arm), and every contract is checked again.
 
 Noise rule ``range``, declared in the manifest before the data: the contract's statistic is taken
 per repetition; the shift is the difference of the two arms' medians over their repetitions
@@ -15,7 +16,9 @@ run-to-run ranges (max - min) plus the hop's stated error. A smaller shift is no
 least three repetitions per arm, all in one boot. A hop's share of the end-to-end time never
 decides.
 
-``selftest <manifest>`` repeats the loop on a cause planted in a known hop and checks every loop.
+``selftest <manifest>`` repeats the loop on a planted cause and checks every loop against what the
+manifest expects: ``verified`` with the known hop or component, and optionally the size of the
+shift within a band; or, for a cause too small to matter, ``no verdict`` with nothing attributed.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from hopbound.instrument.comply import (
     find_span,
     hop_ids,
     item_floor,
+    quantity_ns,
     sample,
     statistic,
     write_compliance,
@@ -57,6 +61,7 @@ from hopbound.method.run import (
 CONTROL, CANDIDATE, VERIFY = "control", "candidate", "verify"
 MIN_REPETITIONS = 3
 VERIFIED, REJECTED, NO_VERDICT = "verified", "rejected", "no verdict"
+NO_VIOLATION, NOT_RESOLVABLE = "no violation", "no shift beyond the noise rule"
 
 Rows = list[dict[str, Any]]
 
@@ -141,6 +146,14 @@ def hops_of(chain: Mapping[str, Any], contract: Mapping[str, Any], branch: str |
         if name == span.branch
     )
     return [hop for hop, pair in hop_ids(chain).items() if pair in pairs]
+
+
+def component_of(chain: Mapping[str, Any], hop: str | None) -> str | None:
+    """The component the chain declares for a hop, if any."""
+    for hop_id, declared in zip(hop_ids(chain), chain["hops"], strict=True):
+        if hop_id == hop and "component" in declared:
+            return str(declared["component"])
+    return None
 
 
 def compare(
@@ -241,6 +254,8 @@ class _Loop:
         """Compare one arm with the control arm and record it."""
         views = {name: [t.view for t in taken] for name, taken in arms.items()}
         rows = compare(self.ctx, contract, views[CONTROL], views[against])
+        attributed = self.result.attributed if against == VERIFY else rank(rows)
+        component = component_of(self.ctx.target.chain or {}, attributed)
         self.result.attribution.append(
             {
                 **self.tag,
@@ -248,7 +263,8 @@ class _Loop:
                 "compared": against,
                 "noise_rule": self.ctx.plan.effective["decision"]["noise_rule"],
                 "hops": rows,
-                "attributed": self.result.attributed if against == VERIFY else rank(rows),
+                "attributed": attributed,
+                **({"component": component} if component else {}),
                 "parts": _parts([*arms[CONTROL], *arms[against]]),
             }
         )
@@ -259,7 +275,7 @@ class _Loop:
         control_rows = self.comply(taken[CONTROL])
         rows = self.comply(taken[CANDIDATE])
         if all(r["verdict"] == "pass" for r in rows):
-            raise _Stop("no violation")
+            raise _Stop(NO_VIOLATION)
         failed = [r["contract"] for r in rows if r["verdict"] == "fail"]
         if not failed:
             raise _Stop("; ".join(_named(r) for r in rows if r["verdict"] != "pass"))
@@ -274,12 +290,17 @@ class _Loop:
             raise _Stop("control arm: " + "; ".join(_named(r) for r in invalid))
         return contract
 
-    def control_for(self, hop: str) -> str:
-        """The control the profile declares for a hop."""
+    def control_for(self, hop: str) -> dict[str, str]:
+        """The control the profile declares for the hop's component, or, for a hop without a
+        component, for the hop itself."""
+        component = component_of(self.ctx.target.chain or {}, hop)
+        key, wanted = ("component", component) if component else ("hop", hop)
         for control in self.ctx.fixture.spec.get("controls", []):
-            if control.get("hop") == hop:
-                return str(control["id"])
-        raise _Stop(f"no declared control for the hop ({hop})")
+            if control.get(key) == wanted:
+                named = {"component": component} if component else {}
+                return {"id": str(control["id"]), "hop": hop, **named}
+        where = f"{hop}, component {component}" if component else hop
+        raise _Stop(f"no declared control for the hop ({where})")
 
     def steps(self) -> None:
         """Profile, attribute, control, verify; ``result`` holds what each step found."""
@@ -288,11 +309,11 @@ class _Loop:
         contract = self.violated(taken)
         result.attributed = rank(self.attribute(contract, taken, CANDIDATE))
         if result.attributed is None:
-            raise _Stop("no shift beyond the noise rule")
+            raise _Stop(NOT_RESOLVABLE)
         control = self.control_for(result.attributed)
-        result.controls.append({**self.tag, "id": control, "hop": result.attributed})
+        result.controls.append({**self.tag, **control})
         arm = {**self.arms[CANDIDATE], "id": VERIFY}
-        taken[VERIFY] = self.measure(arm, control)
+        taken[VERIFY] = self.measure(arm, control["id"])
         failing = [_named(r) for r in self.comply(taken[VERIFY]) if r["verdict"] != "pass"]
         failing += [
             f"hop {r['hop']}: shift {r['shift_ns']} ns beyond the noise rule ({r['bound_ns']} ns)"
@@ -339,8 +360,76 @@ def loop(plan: Plan, out: Path, options: RunOptions | None = None) -> dict[str, 
     return record_of(ctx, result.taken, findings)
 
 
-def _met(result: LoopResult, expected: str) -> bool:
-    return result.violated and result.attributed == expected and result.outcome == VERIFIED
+@dataclass(frozen=True)
+class Expectation:
+    """What every loop of a self-test must find."""
+
+    outcome: str
+    hop: str | None
+    component: str | None
+    band: tuple[int, int] | None
+
+    def judge(self, number: int, result: LoopResult, chain: Mapping[str, Any]) -> dict[str, Any]:
+        """One loop's entry in the record, with whether it met the expectation."""
+        component = component_of(chain, result.attributed)
+        shift = _shift(result)
+        within = (
+            shift is not None and self.band is not None and (self.band[0] <= shift <= self.band[1])
+        )
+        if self.outcome == NO_VERDICT:
+            met = result.reason in (NO_VIOLATION, NOT_RESOLVABLE)  # both end before attribution
+        else:
+            met = (
+                result.violated
+                and result.outcome == VERIFIED
+                and self.hop in (None, result.attributed)
+                and self.component in (None, component)
+                and (self.band is None or within)
+            )
+        return {
+            "loop": number,
+            "violated": result.violated,
+            "attributed": result.attributed,
+            "component": component,
+            **({"shift_ns": shift} if shift is not None else {}),
+            **({"within_band": within} if self.band is not None else {}),
+            "outcome": result.outcome,
+            "reason": result.reason,
+            "met": met,
+            "compliance": result.compliance,
+        }
+
+
+def _shift(result: LoopResult) -> int | None:
+    """The attributed hop's shift, candidate against control."""
+    if result.attributed is None:
+        return None
+    rows = result.attribution[0]["hops"]
+    return next(int(r["shift_ns"]) for r in rows if r["hop"] == result.attributed)
+
+
+def expectation(plan: Plan, chain: Mapping[str, Any]) -> Expectation:
+    """Read the manifest's ``selftest``; refuse one that expects nothing a loop could miss."""
+    where, declared = plan.path, plan.effective.get("selftest")
+    if declared is None:
+        raise PlanError(f"{where}: no selftest declared")
+    outcome = declared.get("expected_outcome", VERIFIED)
+    hop, component = declared.get("expected_hop"), declared.get("expected_component")
+    if outcome == VERIFIED and hop is None and component is None:
+        raise PlanError(f"{where}: selftest needs expected_hop or expected_component")
+    if outcome == NO_VERDICT and (hop or component or "band" in declared):
+        raise PlanError(f"{where}: selftest expects no verdict, so no hop, component or band")
+    if hop is not None and hop not in hop_ids(chain):
+        raise PlanError(f"{where}: selftest.expected_hop '{hop}' is not a hop")
+    if component is not None and component not in {h.get("component") for h in chain["hops"]}:
+        raise PlanError(f"{where}: selftest.expected_component '{component}' is on no hop")
+    band = None
+    if "band" in declared:
+        ends = [quantity_ns(declared["band"][end], f"{where}: band") for end in ("low", "high")]
+        if ends[0] > ends[1]:
+            raise PlanError(f"{where}: selftest.band is empty")
+        band = (ends[0], ends[1])
+    return Expectation(outcome, hop, component, band)
 
 
 def selftest(
@@ -349,49 +438,46 @@ def selftest(
     options: RunOptions | None = None,
     progress: Callable[[str], None] = lambda _line: None,
 ) -> dict[str, Any]:
-    """Repeat the loop ``selftest.count`` times; every loop must start from a contract failure,
-    attribute ``expected_hop`` and end ``verified``. A loop that breaks is recorded as not met."""
+    """Repeat the loop ``selftest.count`` times and judge every loop by the manifest's
+    expectation. A loop that breaks off is recorded as not met, and the others still run."""
     check_plan(plan)
-    declared = plan.effective.get("selftest")
-    if declared is None:
-        raise PlanError(f"{plan.path}: no selftest declared (expected_hop, count)")
     ctx = prepare(plan, out, options or RunOptions())
-    expected, count = declared["expected_hop"], int(declared["count"])
-    if expected not in hop_ids(ctx.target.chain or {}):
-        raise PlanError(f"{plan.path}: selftest.expected_hop '{expected}' is not a hop")
+    chain = ctx.target.chain or {}
+    expected = expectation(plan, chain)
+    count = int(plan.effective["selftest"]["count"])
     results: list[LoopResult] = []
+    loops: Rows = []
     for number in range(1, count + 1):
         one = _Loop(ctx, number, f"loop-{number:02d}/")
+        broken = None
         try:
             one.run()
         except (HopboundFileError, FixtureError) as exc:
-            one.result.outcome, one.result.reason = NO_VERDICT, f"loop broken off: {exc}"
+            broken = f"loop broken off: {exc}"
+            one.result.outcome, one.result.reason = NO_VERDICT, broken
         results.append(one.result)
+        entry = expected.judge(number, one.result, chain)
+        loops.append(entry)
+        shift = f", shift {entry['shift_ns']} ns" if "shift_ns" in entry else ""
         progress(
-            f"loop {number}/{count}: attributed {one.result.attributed or 'nothing'}, "
-            f"{one.result.outcome} ({one.result.reason})"
+            f"loop {number}/{count}: {'met' if entry['met'] else 'NOT MET'}: attributed "
+            f"{entry['attributed'] or 'nothing'}{shift}, {entry['outcome']} ({entry['reason']})"
         )
-    loops = [
-        {
-            "loop": number,
-            "violated": r.violated,
-            "attributed": r.attributed,
-            "outcome": r.outcome,
-            "reason": r.reason,
-            "met": _met(r, expected),
-            "compliance": r.compliance,
-        }
-        for number, r in enumerate(results, 1)
-    ]
     unmet = [str(entry["loop"]) for entry in loops if not entry["met"]]
-    met = f"{count - len(unmet)} of {count} loops started from a contract failure, attributed "
     findings = {
         "attribution": [a for r in results for a in r.attribution],
         "controls": [c for r in results for c in r.controls],
-        "selftest": {"expected_hop": expected, "count": count, "loops": loops},
+        "selftest": {
+            "count": count,
+            "expected_outcome": expected.outcome,
+            **({"expected_hop": expected.hop} if expected.hop else {}),
+            **({"expected_component": expected.component} if expected.component else {}),
+            **({"band_ns": list(expected.band)} if expected.band else {}),
+            "loops": loops,
+        },
         "verification": {
             "outcome": REJECTED if unmet else VERIFIED,
-            "reason": f"{met}{expected} and were verified"
+            "reason": f"{count - len(unmet)} of {count} loops met the manifest's expectation"
             + (f"; not met: loop {', '.join(unmet)}" if unmet else ""),
         },
     }

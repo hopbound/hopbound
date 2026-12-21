@@ -187,18 +187,81 @@
     "selftest": {
       "type": "object",
       "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expected_outcome": {
+          "enum": [
+            "verified",
+            "no verdict"
+          ]
+        },
         "expected_hop": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
         },
-        "count": {
-          "type": "integer",
-          "minimum": 1
+        "expected_component": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "band": {
+          "type": "object",
+          "properties": {
+            "low": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "unit": {
+                  "enum": [
+                    "ns",
+                    "us",
+                    "ms",
+                    "s"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "value",
+                "unit"
+              ]
+            },
+            "high": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "unit": {
+                  "enum": [
+                    "ns",
+                    "us",
+                    "ms",
+                    "s"
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "value",
+                "unit"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "low",
+            "high"
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "expected_hop",
         "count"
       ]
     }

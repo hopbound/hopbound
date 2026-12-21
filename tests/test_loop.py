@@ -35,7 +35,16 @@ Scenario = Callable[[str, int], Times]
 BASE: Times = (100, 200, 50)
 
 
-def profile(root: Path, control_hop: str = "stage") -> Path:
+def nanos(value: int) -> dict[str, Any]:
+    return {"value": value, "unit": "ns"}
+
+
+def profile(
+    root: Path, control_hop: str = "stage", components: Mapping[str, str] | None = None
+) -> Path:
+    """``components``: hop to component; the control is then declared for ``worker``."""
+    owner = components or {}
+    key = {"component": "worker"} if components else {"hop": control_hop}
     path = root / "profile"
     (path / "scripts").mkdir(parents=True)
     for verb, body in (("describe", DESCRIBE), ("status", OK)):
@@ -47,7 +56,7 @@ def profile(root: Path, control_hop: str = "stage") -> Path:
             "schema": "hopbound/fixture/v0",
             "actions": {v: {"script": f"scripts/{v}"} for v in ("describe", "status")},
             "injections": [{"point": "stage", "kind": "slow"}],
-            "controls": [{"id": "restore", "hop": control_hop}],
+            "controls": [{"id": "restore", **key}],
         },
         "probes": {
             "schema": "hopbound/probes/v0",
@@ -62,6 +71,7 @@ def profile(root: Path, control_hop: str = "stage") -> Path:
             "boundaries": [{"id": b, "probe": "p", "observed": True} for b in BOUNDARIES],
             "hops": [
                 {"id": h, "from": a, "to": b, "branch": "main", "visibility": "boundary"}
+                | ({"component": owner[h]} if h in owner else {})
                 for h, a, b in zip(HOPS, BOUNDARIES, BOUNDARIES[1:], strict=False)
             ],
             "correlation": {"strategy": "in-band", "field": "id"},
@@ -391,9 +401,123 @@ def test_selftest_needs_its_declaration(tmp_path: Path) -> None:
     path.write_text(yaml.safe_dump({k: v for k, v in data.items() if k != "selftest"}))
     with pytest.raises(PlanError, match="no selftest declared"):
         selftest(load_plan(path), tmp_path)
-    unknown = manifest(tmp_path, prof, selftest={"expected_hop": "nowhere", "count": 1})
-    with pytest.raises(PlanError, match="'nowhere' is not a hop"):
-        selftest(load_plan(unknown), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("declared", "why"),
+    [
+        ({"expected_hop": "nowhere"}, "'nowhere' is not a hop"),
+        ({"expected_component": "nobody"}, "'nobody' is on no hop"),
+        ({}, "needs expected_hop or expected_component"),
+        ({"expected_outcome": "no verdict", "expected_hop": "stage"}, "no hop, component or band"),
+        ({"expected_hop": "stage", "band": {"low": nanos(9), "high": nanos(8)}}, "band is empty"),
+    ],
+)
+def test_a_selftest_that_expects_nothing_checkable_is_refused(
+    tmp_path: Path, declared: dict[str, Any], why: str
+) -> None:
+    path = manifest(tmp_path, profile(tmp_path), selftest={"count": 1, **declared})
+    with pytest.raises(PlanError, match=why):
+        selftest(load_plan(path), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "met"), [(700, 700, True), (701, 900, False), (1, 699, False)]
+)
+def test_the_shift_must_lie_in_the_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, low: int, high: int, met: bool
+) -> None:
+    """The planted shift is 700 ns; both ends of the band belong to it."""
+    declared = {
+        "expected_hop": "stage",
+        "count": 1,
+        "band": {"low": nanos(low), "high": nanos(high)},
+    }
+    record = self_test(tmp_path, monkeypatch, fake_take(steady(SLOW_STAGE)), selftest=declared)
+    (entry,) = record["selftest"]["loops"]
+    assert (entry["shift_ns"], entry["within_band"], entry["met"]) == (700, met, met)
+    assert record["selftest"]["band_ns"] == [low, high]
+
+
+def unresolved(arm: str, repetition: int) -> Times:
+    """Violates, but the control arm varies as much as the candidate shifts."""
+    stage = {"control": (200, 210, 390), "candidate": (380, 390, 400)}[arm]
+    return (100, stage[repetition - 1], 50)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "reason", "met"),
+    [
+        (steady((100, 210, 50)), "no violation", True),
+        (unresolved, "no shift beyond the noise rule", True),
+        (steady(SLOW_STAGE), "every contract passes", False),  # attributed: not a small cause
+        (steady((900, 200, 50)), "no declared control", False),  # attributed, then stopped
+    ],
+)
+def test_a_small_cause_must_end_without_attribution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario, reason: str, met: bool
+) -> None:
+    declared = {"expected_outcome": "no verdict", "count": 1}
+    record = self_test(tmp_path, monkeypatch, fake_take(scenario), selftest=declared)
+    (entry,) = record["selftest"]["loops"]
+    assert entry["reason"].startswith(reason)
+    assert entry["met"] is met
+
+
+def test_a_small_cause_loop_that_breaks_off_is_not_met(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ends with no verdict and nothing attributed, but for the wrong reason."""
+
+    def broken(*_args: Any) -> Taken:
+        raise FixtureError("start failed")
+
+    declared = {"expected_outcome": "no verdict", "count": 1}
+    record = self_test(tmp_path, monkeypatch, broken, selftest=declared)
+    (entry,) = record["selftest"]["loops"]
+    assert (entry["outcome"], entry["attributed"], entry["met"]) == ("no verdict", None, False)
+
+
+# a transfer's wait belongs to its consumer, so the control is looked up by component
+
+
+OWNERS = {"pipe": "worker", "stage": "worker", "tail": "reader"}
+
+
+def test_the_control_is_the_one_declared_for_the_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pipe into the worker shifts: the worker's control is applied, whatever the hop."""
+    monkeypatch.setattr(module, "take", fake_take(steady((900, 200, 50))))
+    plan = load_plan(manifest(tmp_path, profile(tmp_path, components=OWNERS)))
+    record = loop(plan, tmp_path, RunOptions(environment=env))
+    assert record["controls"] == [{"id": "restore", "hop": "pipe", "component": "worker"}]
+    assert [a["component"] for a in record["attribution"]] == ["worker", "worker"]
+    assert record["verification"]["outcome"] == "verified"
+
+
+def test_no_declared_control_for_the_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "take", fake_take(steady((100, 200, 900))))
+    plan = load_plan(manifest(tmp_path, profile(tmp_path, components=OWNERS)))
+    record = loop(plan, tmp_path, RunOptions(environment=env))
+    assert record["verification"] == {
+        "outcome": "no verdict",
+        "reason": "no declared control for the hop (tail, component reader)",
+    }
+
+
+@pytest.mark.parametrize(("expected", "met"), [("worker", True), ("reader", False)])
+def test_selftest_checks_the_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expected: str, met: bool
+) -> None:
+    monkeypatch.setattr(module, "take", fake_take(steady(SLOW_STAGE)))
+    declared = {"expected_component": expected, "count": 1}
+    path = manifest(tmp_path, profile(tmp_path, components=OWNERS), selftest=declared)
+    record = selftest(load_plan(path), tmp_path, RunOptions(environment=env))
+    (entry,) = record["selftest"]["loops"]
+    assert (entry["component"], entry["met"]) == ("worker", met)
 
 
 def test_cli_loop_and_selftest(
@@ -406,7 +530,7 @@ def test_cli_loop_and_selftest(
     assert "attributed: stage" in out
     assert "verification: verified" in out
     assert main(["selftest", path, "--out", str(tmp_path / "s")]) == 0
-    assert "loop 4/4: attributed stage, verified" in capsys.readouterr().out
+    assert "loop 4/4: met: attributed stage, shift 700 ns, verified" in capsys.readouterr().out
     monkeypatch.setattr(module, "take", fake_take(steady(BASE)))
     assert main(["loop", path, "--out", str(tmp_path / "l2")]) == 0  # no verdict is an answer
     assert main(["selftest", path, "--out", str(tmp_path / "s2")]) == 1

@@ -608,6 +608,23 @@
                 "items": {
                   "$ref": "#/$defs/compliance_row"
                 }
+              },
+              "component": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "shift_ns": {
+                "type": "integer"
+              },
+              "within_band": {
+                "type": "boolean"
               }
             },
             "additionalProperties": false,
@@ -621,12 +638,30 @@
               "compliance"
             ]
           }
+        },
+        "expected_outcome": {
+          "enum": [
+            "verified",
+            "no verdict"
+          ]
+        },
+        "expected_component": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "band_ns": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 2
         }
       },
       "additionalProperties": false,
       "required": [
-        "expected_hop",
         "count",
+        "expected_outcome",
         "loops"
       ]
     }
@@ -854,6 +889,10 @@
         },
         "parts": {
           "type": "object"
+        },
+        "component": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
         }
       },
       "additionalProperties": false,
@@ -877,6 +916,10 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
         },
         "hop": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "component": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
         }

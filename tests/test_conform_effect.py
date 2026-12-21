@@ -52,3 +52,26 @@ def test_an_effect_that_cannot_be_observed_fails(
         fixture["injections"][0]["effect"] = effect
     (profile / "fixture.yaml").write_text(yaml.safe_dump(fixture), encoding="utf-8")
     assert [r.result for r in round_trips(profile, tmp_path / "run")] == ["fail", "fail"]
+
+
+@pytest.mark.parametrize(("at_least", "result"), [(1, "pass"), (2, "fail")])
+def test_the_counter_must_move_by_what_the_profile_declares(
+    tmp_path: Path, at_least: int, result: str
+) -> None:
+    """The fake's counter moves by one per probe."""
+    profile = acting_profile(tmp_path)
+    fixture = yaml.safe_load((profile / "fixture.yaml").read_text(encoding="utf-8"))
+    fixture["injections"][0]["effect"]["at_least"] = at_least
+    (profile / "fixture.yaml").write_text(yaml.safe_dump(fixture), encoding="utf-8")
+    assert [r.result for r in round_trips(profile, tmp_path / "run")] == [result, result]
+
+
+def test_a_control_is_judged_with_the_cause_at_its_component(tmp_path: Path) -> None:
+    profile = acting_profile(tmp_path)
+    fixture = yaml.safe_load((profile / "fixture.yaml").read_text(encoding="utf-8"))
+    effect = fixture["injections"][0]["effect"]
+    fixture["injections"].append({"point": "sink", "kind": "slow", "effect": effect})
+    fixture["controls"] = [{"id": "one", "component": "sink"}, {"id": "two", "component": "stage"}]
+    (profile / "fixture.yaml").write_text(yaml.safe_dump(fixture), encoding="utf-8")
+    trips = round_trips(profile, tmp_path / "run")[1].detail["round_trips"]
+    assert [t["with_injection"] for t in trips] == [["sink", "slow"], ["stage", "slow"]]

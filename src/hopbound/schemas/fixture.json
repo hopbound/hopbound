@@ -120,6 +120,10 @@
               "counter": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "at_least": {
+                "type": "integer",
+                "minimum": 1
               }
             },
             "additionalProperties": false,
@@ -149,6 +153,10 @@
             "type": "string"
           },
           "hop": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "component": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           }
