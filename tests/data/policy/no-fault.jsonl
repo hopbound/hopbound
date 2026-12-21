@@ -1,0 +1,3 @@
+{"schema": "hopbound/events/v0"}
+{"boundary": "b-reaction", "item": 1, "t": 5000, "clock": "host-mono", "src": "recorded:1"}
+{"boundary": "b-detected", "item": 2, "t": 40000, "clock": "host-mono", "src": "recorded:2"}

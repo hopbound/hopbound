@@ -1,0 +1,8 @@
+{"schema": "hopbound/events/v0"}
+{"boundary": "b-reaction", "item": 1, "t": 5000, "clock": "host-mono", "src": "recorded:1"}
+{"boundary": "b-fault", "item": 2, "t": 10000, "clock": "host-mono", "src": "recorded:2"}
+{"boundary": "b-detected", "item": 3, "t": 40000, "clock": "host-mono", "src": "recorded:3"}
+{"boundary": "b-reaction", "item": 4, "t": 100000, "clock": "host-mono", "src": "recorded:4"}
+{"boundary": "b-fault", "item": 5, "t": 1000000, "clock": "host-mono", "src": "recorded:5"}
+{"boundary": "b-detected", "item": 6, "t": 1040000, "clock": "host-mono", "src": "recorded:6"}
+{"boundary": "b-reaction", "item": 7, "t": 1100000, "clock": "host-mono", "src": "recorded:7"}

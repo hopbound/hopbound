@@ -145,6 +145,30 @@ def prepare(plan: Plan, out: Path, options: RunOptions) -> Context:
     return Context(plan, fixture, target, options, port, describe, environment, identity, out)
 
 
+@dataclass(frozen=True)
+class Reading:
+    """``status`` read at one moment."""
+
+    at_ns: int
+    data: Mapping[str, Any]
+
+    def usage(self, load_id: str, level: str) -> dict[str, int]:
+        """CPU use by unit of the scopes that run this load at this level."""
+        state = self.data.get("state")
+        loads = state.get("loads", []) if isinstance(state, dict) else []
+        return {
+            entry["unit"]: int(entry["cpu_usage_ns"])
+            for entry in loads
+            if isinstance(entry, dict)
+            and (entry.get("kind"), entry.get("level")) == (load_id, level)
+        }
+
+    def counters(self) -> dict[str, dict[str, int]]:
+        """The target's own counters, by part."""
+        parts = self.data.get("parts")
+        return parts if isinstance(parts, dict) else {}
+
+
 def _nominal(ctx: Context, load_id: str, level: str) -> float | None:
     for declared in ctx.fixture.spec.get("loads", []):
         if declared["id"] == load_id and level in declared.get("nominal", {}):
@@ -157,7 +181,7 @@ def _nominal(ctx: Context, load_id: str, level: str) -> float | None:
 
 
 def positivity(
-    ctx: Context, active: Mapping[str, str], before: _Reading, after: _Reading
+    ctx: Context, active: Mapping[str, str], before: Reading, after: Reading
 ) -> list[dict[str, Any]]:
     """For each aggressor of the arm: the CPU use of its scopes over the window, and whether it
     reaches the floor (half the declared nominal). Anything not shown does not hold."""
@@ -192,31 +216,7 @@ def positivity(
     return evidence
 
 
-@dataclass(frozen=True)
-class _Reading:
-    """``status`` read at one moment."""
-
-    at_ns: int
-    data: Mapping[str, Any]
-
-    def usage(self, load_id: str, level: str) -> dict[str, int]:
-        """CPU use by unit of the scopes that run this load at this level."""
-        state = self.data.get("state")
-        loads = state.get("loads", []) if isinstance(state, dict) else []
-        return {
-            entry["unit"]: int(entry["cpu_usage_ns"])
-            for entry in loads
-            if isinstance(entry, dict)
-            and (entry.get("kind"), entry.get("level")) == (load_id, level)
-        }
-
-    def counters(self) -> dict[str, dict[str, int]]:
-        """The target's own counters, by part."""
-        parts = self.data.get("parts")
-        return parts if isinstance(parts, dict) else {}
-
-
-def _moved(before: _Reading, after: _Reading) -> dict[str, dict[str, int]]:
+def _moved(before: Reading, after: Reading) -> dict[str, dict[str, int]]:
     first, last = before.counters(), after.counters()
     return {
         part: {k: last[part][k] - v for k, v in counters.items() if k in last[part]}
@@ -237,12 +237,12 @@ class _Stage:
         """Run one action; an action that fails stops the capture."""
         return _ok(self.ctx.fixture.run(verb, args, self.run_dir))
 
-    def read(self) -> _Reading:
+    def read(self) -> Reading:
         """``status`` now; empty for a fixture with nothing to report (no loads, no causes)."""
         spec = self.ctx.fixture.spec
         useful = spec.get("loads") or spec.get("injections")
         data = self.act("status").data if useful and self.ctx.fixture.offers("status") else {}
-        return _Reading(time.monotonic_ns(), data)
+        return Reading(time.monotonic_ns(), data)
 
     def set_up(self, active: Mapping[str, str], cause: str, control: str | None) -> None:
         """Start the target and bring it into the arm's state."""
@@ -277,7 +277,7 @@ def take(ctx: Context, arm: Mapping[str, Any], place: Place, where: str) -> Take
     active = {k: level for k, level in issued.items() if level != "idle"}
     cause = str(arm.get("cause", NO_CAUSE))
     stage = _Stage(ctx, out / "target")
-    readings: list[_Reading] = []
+    readings: list[Reading] = []
 
     def after() -> list[dict[str, Any]]:
         """Right after the window; probes finalised at stop need the stop before the copy."""

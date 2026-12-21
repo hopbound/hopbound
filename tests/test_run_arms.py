@@ -17,7 +17,7 @@ from hopbound.cli import main
 from hopbound.fixture.runner import FixtureError
 from hopbound.instrument.files import HopboundFileError, load
 from hopbound.method.plan import PlanError, load_plan
-from hopbound.method.run import CalibrationFailed, Place, prepare, run, take
+from hopbound.method.run import CalibrationFailed, Place, Reading, positivity, prepare, run, take
 from instrument_support import env
 from test_method import SHEBANG, fake_options, fake_profile, manifest
 
@@ -31,7 +31,7 @@ LOG = (
     "failing = verb == 'revert' and 'revert-fails' in mode\n"
     "print(json.dumps({'status': 'error' if failing else 'ok'}))\n"
 )
-# usage grows at 2 CPUs (or not at all), the counter moves while a cause is injected
+# usage grows far above any floor (or not at all), the counter moves while a cause is injected
 STATUS = (
     "import json, os, time\n"
     "log = os.path.join(os.environ['HOPBOUND_RUN_DIR'], 'calls.txt')\n"
@@ -40,7 +40,7 @@ STATUS = (
     "count = lambda verb: sum(c.startswith(verb) for c in calls)\n"
     "with open(log, 'a') as f:\n"
     "    f.write('status\\n')\n"
-    "used = 0 if 'silent' in mode else 2 * time.monotonic_ns()\n"
+    "used = 0 if 'silent' in mode else 1000 * time.monotonic_ns()\n"
     "loads = [{'unit': 'u1', 'kind': 'cpu', 'level': 'high', 'cpu_usage_ns': used}]\n"
     "cause = calls.count('inject stage slow') > calls.count('revert stage slow')\n"
     "held = calls.count('apply restore') > calls.count('revert restore')\n"
@@ -131,16 +131,29 @@ def test_stop_runs_even_when_a_revert_fails(tmp_path: Path) -> None:
     assert calls(tmp_path)[-2:] == ["revert stage slow", "stop"]
 
 
-def test_positivity_holds_at_half_the_nominal(tmp_path: Path) -> None:
-    """The fake load uses 2 CPUs; 4 CPUs online."""
-    for per_cpu, holds in ((0.5, True), (0.9, True), (1.2, False)):  # floors 1.0, 1.8, 2.4
-        root = tmp_path / str(per_cpu)
-        root.mkdir()
-        (found,) = take_one(root, acting_profile(root, per_cpu=per_cpu))["positivity"]
-        assert found["rate"] == pytest.approx(2, abs=0.1)
-        assert found["floor"] == pytest.approx(per_cpu * 2)
-        assert found["holds"] is holds
-        assert ("reason" in found) is not holds
+@pytest.mark.parametrize(
+    ("per_cpu", "holds"),
+    [(0.5, True), (1.0, True), (1.01, False)],  # floors 1.0, 2.0 and 2.02 CPUs, on 4 CPUs
+)
+def test_positivity_holds_at_half_the_nominal(tmp_path: Path, per_cpu: float, holds: bool) -> None:
+    """A load that used 2 CPU-seconds in one second."""
+    plan = load_plan(manifest(tmp_path, acting_profile(tmp_path, per_cpu=per_cpu)))
+    ctx = prepare(plan, tmp_path / "out", fake_options())
+
+    def reading(at_ns: int, used: int, unit: str = "u1") -> Reading:
+        entry = {"unit": unit, "kind": "cpu", "level": "high", "cpu_usage_ns": used}
+        return Reading(at_ns, {"state": {"loads": [entry]}})
+
+    before, after = reading(10**9, 5), reading(2 * 10**9, 2 * 10**9 + 5)
+    (found,) = positivity(ctx, {"cpu": "high"}, before, after)
+    assert (found["rate"], found["floor"]) == (2.0, pytest.approx(per_cpu * 2))
+    assert found["holds"] is holds
+    assert ("reason" in found) is not holds
+    # a load that was restarted in between is another scope: no evidence over the window
+    for other in (reading(2 * 10**9, 10**12, unit="u2"), Reading(2 * 10**9, {})):
+        (found,) = positivity(ctx, {"cpu": "high"}, before, other)
+        assert found["holds"] is False
+        assert "on both sides of the window" in found["reason"]
 
 
 def test_no_nominal_is_no_evidence(tmp_path: Path) -> None:

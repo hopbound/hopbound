@@ -5,9 +5,11 @@ of the target decodes as the instrument requires.
 
 Fixture items: ``describe`` validates; every declared verb exists and returns JSON with a status;
 ``start``/``status``/``stop`` are idempotent (twice each); ``inject``/``revert`` and
-``apply``/``revert`` round-trip, judged on the target state ``status`` reads back before, during
-and after; every declared load level runs; ``collect`` checksums match the bundle's ``raw``;
-after ``stimulate``, every boundary with ``observed: true`` has events.
+``apply``/``revert`` round-trip, judged on the effect: the counter the injection declares rises
+over a probe window under the cause, and does not after ``revert`` or under the control. The
+state ``status`` reads back is recorded, not judged: whoever set a value also reads it back.
+Every declared load level runs; ``collect`` checksums match the bundle's ``raw``; after
+``stimulate``, every boundary with ``observed: true`` has events.
 
 An item with nothing to exercise (no injection, control or load declared, or ``collect`` not
 offered) is recorded ``skip`` with the reason "not offered"; the check passes when no item fails
@@ -20,7 +22,8 @@ unobserved; the checksums verify; decoding twice gives byte-identical output.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +34,7 @@ from hopbound.instrument.capture import Options, Target, capture
 from hopbound.instrument.files import HopboundFileError, check, dump_json, load
 
 CONFORM_WINDOW_S = 3.0
+EFFECT_PROBE_S = 2.0
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,7 @@ class Session:
     calls: list[dict[str, Any]] = field(default_factory=list)
     bundle: Path | None = None
     capture_error: str | None = None
+    sleep: Callable[[float], None] = time.sleep
 
     def act(self, verb: str, *args: str) -> ActionResult:
         """Run one action; record it; raise FixtureError when it cannot run."""
@@ -114,10 +119,6 @@ class Session:
             }
         )
         return result
-
-    def state(self) -> object:
-        """The target state that ``status`` reads back."""
-        return self.act("status").data.get("state")
 
 
 Check = Callable[[Session], tuple[bool, dict[str, Any]]]
@@ -163,50 +164,76 @@ def _lifecycle(session: Session) -> tuple[bool, dict[str, Any]]:
     }
 
 
-def _round_trip(session: Session, do: tuple[str, ...], undo: tuple[str, ...]) -> dict[str, Any]:
-    before = session.state()
-    did = session.act(*do).ok
-    during = session.state()
-    undid = session.act(*undo).ok
-    after = session.state()
-    return {
-        "action": list(do),
-        "undo": list(undo),
-        "ok": did and undid,
-        "before": before,
-        "during": during,
-        "after": after,
-        "changed_then_restored": did and undid and during != before and after == before,
-    }
+def _counter(status: Mapping[str, Any], effect: Mapping[str, str]) -> int:
+    parts = status.get("parts")
+    counters = parts.get(effect["part"]) if isinstance(parts, dict) else None
+    value = counters.get(effect["counter"]) if isinstance(counters, dict) else None
+    if not isinstance(value, int):
+        raise FixtureError(f"status reports no counter {effect['part']}.{effect['counter']}")
+    return value
+
+
+def _probe(session: Session, effect: Mapping[str, str]) -> dict[str, Any]:
+    """How far the effect's counter moves over one probe window, and the state read back."""
+    before = _counter(session.act("status").data, effect)
+    session.sleep(EFFECT_PROBE_S)
+    status = session.act("status").data
+    return {"moved": _counter(status, effect) - before, "state": status.get("state")}
 
 
 def _inject_revert(session: Session) -> tuple[bool, dict[str, Any]]:
+    """The cause shows in its counter while injected, and no longer after ``revert``."""
     _offered(session, "injections", ("inject", "revert"))
     trips = []
     session.act("start")
     for point in session.fixture.spec.get("injections", []):
-        spot = (point["point"], point["kind"])
-        trips.append(_round_trip(session, ("inject", *spot), ("revert", *spot)))
+        spot, effect = (point["point"], point["kind"]), point.get("effect")
+        trip: dict[str, Any] = {"action": ["inject", *spot], "effect": effect, "observed": False}
+        trips.append(trip)
+        did = session.act("inject", *spot).ok
+        if effect is not None:
+            trip["during"] = _probe(session, effect)
+        undid = session.act("revert", *spot).ok
+        if effect is None:
+            trip["error"] = "the injection declares no effect to observe"
+            continue
+        trip["after"] = _probe(session, effect)
+        moved = trip["during"]["moved"] > 0 and trip["after"]["moved"] == 0
+        trip["observed"] = did and undid and moved
     session.act("stop")
-    return bool(trips) and all(t["changed_then_restored"] for t in trips), {"round_trips": trips}
+    return bool(trips) and all(t["observed"] for t in trips), {"round_trips": trips}
 
 
 def _apply_revert(session: Session) -> tuple[bool, dict[str, Any]]:
-    """A control is judged with the first declared injection active, so lifting a cause shows."""
+    """A control is judged with the first declared injection active: applied, it stops the
+    cause's counter; reverted, the counter moves again."""
     _offered(session, "controls", ("apply", "revert"))
+    injections = [i for i in session.fixture.spec.get("injections", []) if "effect" in i]
+    if not injections:
+        return False, {"error": "no injection with a declared effect to judge a control by"}
+    cause, effect = (injections[0]["point"], injections[0]["kind"]), injections[0]["effect"]
     trips = []
-    injections = session.fixture.spec.get("injections", [])
     session.act("start")
-    cause = (injections[0]["point"], injections[0]["kind"]) if injections else None
-    if cause:
-        session.act("inject", *cause)
+    session.act("inject", *cause)
     for control in session.fixture.spec.get("controls", []):
-        trips.append(_round_trip(session, ("apply", control["id"]), ("revert", control["id"])))
-    if cause:
-        session.act("revert", *cause)
+        did = session.act("apply", control["id"]).ok
+        during = _probe(session, effect)
+        undid = session.act("revert", control["id"]).ok
+        after = _probe(session, effect)
+        observed = did and undid and during["moved"] == 0 and after["moved"] > 0
+        trips.append(
+            {
+                "action": ["apply", control["id"]],
+                "effect": effect,
+                "during": during,
+                "after": after,
+                "observed": observed,
+            }
+        )
+    session.act("revert", *cause)
     session.act("stop")
-    passed = bool(trips) and all(t["changed_then_restored"] for t in trips)
-    return passed, {"with_injection": list(cause) if cause else None, "round_trips": trips}
+    passed = bool(trips) and all(t["observed"] for t in trips)
+    return passed, {"with_injection": list(cause), "round_trips": trips}
 
 
 def _loads(session: Session) -> tuple[bool, dict[str, Any]]:

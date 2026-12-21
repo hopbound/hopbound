@@ -18,6 +18,7 @@ from hopbound.instrument import comply, stat
 from hopbound.instrument.capture import Options, Target, capture, finalized_by_stop
 from hopbound.instrument.decode import write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
+from hopbound.method.loop import VERIFIED, loop, selftest
 from hopbound.method.plan import load_plan, profile_sha256
 from hopbound.method.run import run
 
@@ -210,6 +211,39 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _loop(args: argparse.Namespace) -> int:
+    """A finished loop exits 0 whatever its verdict: ``no verdict`` is an answer too."""
+    plan = load_plan(Path(args.manifest))
+    out = fresh_dir(Path(args.out) if args.out else default_run_dir("loop", args.runs_dir))
+    record = loop(plan, out)
+    _print_rows(record["compliance"])
+    for found in record["attribution"]:
+        print(f"{found['compared']} against control, attributed: {found['attributed']}")
+        for hop in found["hops"]:
+            print(
+                f"  {hop['hop']}: shift {hop['shift_ns']} ns, noise rule {hop['bound_ns']} ns: "
+                f"{hop['result']}"
+            )
+    for control in record["controls"]:
+        print(f"control: {control['id']} on {control['hop']}")
+    _print_verification(record, out)
+    return 0
+
+
+def _print_verification(record: dict[str, Any], out: Path) -> None:
+    verification = record["verification"]
+    print(f"verification: {verification['outcome']} ({verification['reason']})")
+    print(f"record: {out / 'record.json'} (tags: {', '.join(record['provenance']['tags'])})")
+
+
+def _selftest(args: argparse.Namespace) -> int:
+    plan = load_plan(Path(args.manifest))
+    out = fresh_dir(Path(args.out) if args.out else default_run_dir("selftest", args.runs_dir))
+    record = selftest(plan, out, progress=lambda line: print(line, flush=True))
+    _print_verification(record, out)
+    return 0 if record["verification"]["outcome"] == VERIFIED else 1
+
+
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     """Return the parser and the handler for each verb."""
     parser = argparse.ArgumentParser(prog="hopbound", description="Per-hop timing evidence.")
@@ -269,6 +303,16 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     runner.add_argument("--out", help="run directory (created; refused if not empty)")
     runner.add_argument("--runs-dir", help=RUNS_HELP)
     handlers["run"] = _run
+
+    for verb, handler, about in (
+        ("loop", _loop, "profile, attribute, control and verify, from a contract violation"),
+        ("selftest", _selftest, "repeat the loop on a planted cause; exit 0 when all are met"),
+    ):
+        method = verbs.add_parser(verb, help=about)
+        method.add_argument("manifest")
+        method.add_argument("--out", help="run directory (created; refused if not empty)")
+        method.add_argument("--runs-dir", help=RUNS_HELP)
+        handlers[verb] = handler
 
     mask = verbs.add_parser(
         "comply", help="check a run's ledgers against the profile's timing contracts"
