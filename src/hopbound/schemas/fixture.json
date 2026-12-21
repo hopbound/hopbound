@@ -60,6 +60,34 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
             },
             "minItems": 1
+          },
+          "nominal": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            },
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "per_cpu": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "per_cpu"
+                  ]
+                }
+              ]
+            }
           }
         },
         "additionalProperties": false,
@@ -81,6 +109,24 @@
           "kind": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "effect": {
+            "type": "object",
+            "properties": {
+              "part": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "counter": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "part",
+              "counter"
+            ]
           }
         },
         "additionalProperties": false,
@@ -101,6 +147,10 @@
           },
           "description": {
             "type": "string"
+          },
+          "hop": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           }
         },
         "additionalProperties": false,

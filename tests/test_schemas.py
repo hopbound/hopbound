@@ -160,7 +160,13 @@ EXAMPLES: dict[str, tuple[dict[str, Any], str, str]] = {
         {
             "schema": "hopbound/contract/v0",
             "contracts": [
-                {"id": "c1", "spans": ["b-emit", "b-sink"], "status": "assumed", "source": "test"}
+                {
+                    "id": "c1",
+                    "spans": ["b-emit", "b-sink"],
+                    "definition": "reaction_time",
+                    "status": "assumed",
+                    "source": "test",
+                }
             ],
         },
         "contracts",

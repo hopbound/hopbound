@@ -336,6 +336,77 @@
               "verdict",
               "reasons"
             ]
+          },
+          "loop": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "condition": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "cause": {
+            "type": "string",
+            "pattern": "^(none|[A-Za-z0-9][A-Za-z0-9._-]* [A-Za-z0-9][A-Za-z0-9._-]*( [A-Za-z0-9][A-Za-z0-9._-]*)?)$"
+          },
+          "control": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "positivity": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "load": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "level": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "holds": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "cpu_usage_ns": {
+                  "type": "integer"
+                },
+                "elapsed_ns": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "rate": {
+                  "type": "number"
+                },
+                "nominal": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "floor": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "load",
+                "level",
+                "holds"
+              ]
+            }
+          },
+          "parts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            }
           }
         },
         "additionalProperties": false,
@@ -448,10 +519,16 @@
       }
     },
     "attribution": {
-      "type": "array"
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/attribution"
+      }
     },
     "controls": {
-      "type": "array"
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/control"
+      }
     },
     "verification": {
       "type": "object",
@@ -472,6 +549,86 @@
         "outcome",
         "reason"
       ]
+    },
+    "compliance": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/compliance_row"
+      }
+    },
+    "selftest": {
+      "type": "object",
+      "properties": {
+        "expected_hop": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "loops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "loop": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "violated": {
+                "type": "boolean"
+              },
+              "attributed": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outcome": {
+                "enum": [
+                  "verified",
+                  "rejected",
+                  "no verdict"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "met": {
+                "type": "boolean"
+              },
+              "compliance": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/compliance_row"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "loop",
+              "violated",
+              "attributed",
+              "outcome",
+              "reason",
+              "met",
+              "compliance"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "expected_hop",
+        "count",
+        "loops"
+      ]
     }
   },
   "additionalProperties": false,
@@ -489,5 +646,246 @@
     "conformance",
     "captures",
     "verification"
-  ]
+  ],
+  "$defs": {
+    "compliance_row": {
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "condition": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hop": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "arms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          }
+        },
+        "status": {
+          "enum": [
+            "assumed",
+            "agreed",
+            "proposed",
+            "derived",
+            "conflicting",
+            "missing",
+            "retired"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "fail",
+            "incomplete",
+            "outside",
+            "no verdict",
+            "failed check"
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "statistic": {
+          "enum": [
+            "max",
+            "quantile",
+            "mean"
+          ]
+        },
+        "statistic_ns": {
+          "type": "integer"
+        },
+        "threshold_ns": {
+          "type": "integer"
+        },
+        "error_ns": {
+          "type": "number",
+          "minimum": 0
+        },
+        "violations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "worst_excess_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "margin_ns": {
+          "type": "integer"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "condition",
+        "arms",
+        "status",
+        "verdict",
+        "n",
+        "reasons"
+      ]
+    },
+    "hop_shift": {
+      "type": "object",
+      "properties": {
+        "hop": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "shift_ns": {
+          "type": "integer"
+        },
+        "control_ns": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "other_ns": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "control_spread_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_spread_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error_ns": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bound_ns": {
+          "type": "number",
+          "minimum": 0
+        },
+        "result": {
+          "enum": [
+            "counted",
+            "not resolvable"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hop",
+        "shift_ns",
+        "control_ns",
+        "other_ns",
+        "control_spread_ns",
+        "other_spread_ns",
+        "error_ns",
+        "bound_ns",
+        "result"
+      ]
+    },
+    "attribution": {
+      "type": "object",
+      "properties": {
+        "loop": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "contract": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "compared": {
+          "enum": [
+            "candidate",
+            "verify"
+          ]
+        },
+        "noise_rule": {
+          "enum": [
+            "range"
+          ]
+        },
+        "hops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hop_shift"
+          }
+        },
+        "attributed": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parts": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "compared",
+        "noise_rule",
+        "hops",
+        "attributed"
+      ]
+    },
+    "control": {
+      "type": "object",
+      "properties": {
+        "loop": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "hop": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "hop"
+      ]
+    }
+  }
 }

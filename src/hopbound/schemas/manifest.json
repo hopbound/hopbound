@@ -126,6 +126,14 @@
             "enum": [
               "off"
             ]
+          },
+          "condition": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "cause": {
+            "type": "string",
+            "pattern": "^(none|[A-Za-z0-9][A-Za-z0-9._-]* [A-Za-z0-9][A-Za-z0-9._-]*( [A-Za-z0-9][A-Za-z0-9._-]*)?)$"
           }
         },
         "additionalProperties": false,
@@ -149,7 +157,9 @@
       "type": "object",
       "properties": {
         "noise_rule": {
-          "type": "string"
+          "enum": [
+            "range"
+          ]
         },
         "pass": {
           "type": "array",
@@ -173,6 +183,24 @@
         }
       },
       "additionalProperties": false
+    },
+    "selftest": {
+      "type": "object",
+      "properties": {
+        "expected_hop": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "expected_hop",
+        "count"
+      ]
     }
   },
   "additionalProperties": false,
