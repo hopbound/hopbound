@@ -122,8 +122,25 @@ def test_reset_clears_an_abandoned_run(stub: Fixture, tmp_path: Path) -> None:
     assert stub.run("reset", (), tmp_path / "another-run").ok
     assert stub_units() == []
     assert stub.run("start", (), run).ok
-    state = stub.run("status", (), run).data["state"]
-    assert state == {"stage.CPUQuotaPerSecUSec": "infinity", "loads": []}
+    status = stub.run("status", (), run).data
+    assert status["state"] == {"stage.CPUQuotaPerSecUSec": "infinity", "loads": []}
+    assert status["parts"] == {"stage": {"nr_periods": 0, "nr_throttled": 0, "throttled_usec": 0}}
+
+
+def test_the_cause_throttles_and_a_load_shows_its_cpu_use(stub: Fixture, tmp_path: Path) -> None:
+    run = tmp_path / "target"
+    assert stub.run("start", (), run).ok
+    assert stub.run("load", ("cpu", "low"), run).ok
+    injected = stub.run("inject", ("stage", "cpu-quota"), run)
+    limit, period = map(int, injected.data["observed"]["stage.cpu.max"].split())
+    assert limit < 1200 and limit / period > 0.12  # below one item's CPU time, above the demand
+    before = stub.run("status", (), run).data
+    time.sleep(1)
+    after = stub.run("status", (), run).data
+    assert after["parts"]["stage"]["nr_throttled"] > before["parts"]["stage"]["nr_throttled"]
+    (was,), (now,) = before["state"]["loads"], after["state"]["loads"]
+    assert (now["kind"], now["level"]) == ("cpu", "low")
+    assert now["cpu_usage_ns"] > was["cpu_usage_ns"]
 
 
 def test_stopping_one_process_collapses_the_stub(stub: Fixture, tmp_path: Path) -> None:

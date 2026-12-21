@@ -19,6 +19,7 @@ FILES = sorted(PROFILE.glob("*.yaml"))
 def test_profile_has_every_file() -> None:
     assert [f.name for f in FILES] == [
         "chain.yaml",
+        "contracts.yaml",
         "fixture.yaml",
         "manifest.yaml",
         "port.yaml",

@@ -14,10 +14,12 @@ actions:
   revert: { script: scripts/revert }
   apply: { script: scripts/apply }
   collect: { script: scripts/collect }
+# nominal: CPU-seconds per second a load uses when it really runs. cpu low: one worker at 30 %;
+# cpu high: one worker per online CPU at 90 %; mem: one busy worker (low), two (high).
 loads:
-  - { id: cpu, levels: [idle, low, high] }
-  - { id: mem, levels: [idle, low, high] }
+  - { id: cpu, levels: [idle, low, high], nominal: { low: 0.3, high: { per_cpu: 0.9 } } }
+  - { id: mem, levels: [idle, low, high], nominal: { low: 1, high: 2 } }
 injections:
-  - { point: stage, kind: cpu-quota }
+  - { point: stage, kind: cpu-quota, effect: { part: stage, counter: nr_throttled } }
 controls:
-  - { id: stage-cpu-restore, description: "lift the stage scope's CPU quota" }
+  - { id: stage-cpu-restore, hop: stage, description: "lift the stage scope's CPU quota" }

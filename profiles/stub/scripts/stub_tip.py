@@ -5,7 +5,13 @@
 Each verb prints one JSON object with ``status`` (``ok`` or ``error``) and writes files only into
 ``$HOPBOUND_RUN_DIR``. Every stub process and every load runs in its own systemd user scope named
 ``hb-stub-*``, so this profile acts on the target from outside: ``stop`` and ``reset`` remove every
-such unit, ``inject`` and ``apply`` set the stage scope's ``CPUQuota``.
+such unit, ``inject`` and ``apply`` set the stage scope's CPU quota and its period.
+
+The injected quota binds on single items without building a queue: its budget per period is below
+the CPU time of one item, so an item is cut and finishes in the next period, while the quota stays
+above the stage's average demand (about 0.12 CPU: one item of about 1.2 ms every 10 ms). The
+period asked for is 5 ms; systemd lengthens it to 6.67 ms, because the kernel accepts no budget
+below 1 ms (``inject`` reports the values in force).
 """
 
 from __future__ import annotations
@@ -28,7 +34,10 @@ PROCESSES = ("source", "stage", "sink")
 UNIT_PREFIX = "hb-stub-"
 STATE_FILE = "stub-state.json"
 QUOTA = "CPUQuotaPerSecUSec"
-INJECTED_QUOTA = "20%"
+INJECTED_QUOTA = "15%"
+INJECTED_PERIOD = "5ms"
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+THROTTLE_COUNTERS = ("nr_periods", "nr_throttled", "throttled_usec")
 CALL_TIMEOUT_S = 15
 NOT_LOADED = 5  # systemctl exit status: the unit is not loaded (already gone)
 SETTLE_TIMEOUT_S = 10.0
@@ -100,10 +109,40 @@ def quota(unit: str) -> str:
     return call("systemctl", "--user", "show", "-p", QUOTA, "--value", unit).strip()
 
 
-def set_quota(unit: str, value: str) -> str:
-    """Set (or, with an empty value, clear) the scope's CPU quota; return the value read back."""
-    call("systemctl", "--user", "set-property", "--runtime", unit, f"CPUQuota={value}")
-    return quota(unit)
+def set_quota(unit: str, value: str) -> dict[str, Any]:
+    """Set (or, with an empty value, clear) the scope's CPU quota and period; return what systemd
+    reads back and the limit the kernel has in force (absent when there is none)."""
+    period = INJECTED_PERIOD if value else ""
+    settings = (f"CPUQuota={value}", f"CPUQuotaPeriodSec={period}")
+    call("systemctl", "--user", "set-property", "--runtime", unit, *settings)
+    limit = cgroup(unit) / "cpu.max"
+    in_force = limit.read_text(encoding="utf-8").strip() if limit.exists() else None
+    return {f"stage.{QUOTA}": quota(unit), "stage.cpu.max": in_force}
+
+
+def cgroup(unit: str) -> Path:
+    """The scope's control group directory."""
+    path = call("systemctl", "--user", "show", "-p", "ControlGroup", "--value", unit).strip()
+    return CGROUP_ROOT / path.lstrip("/")
+
+
+def throttling(unit: str) -> dict[str, int]:
+    """The scope's throttle counters; zero while the kernel keeps none (no quota was ever set)."""
+    text = (cgroup(unit) / "cpu.stat").read_text(encoding="utf-8")
+    counters = dict(line.split() for line in text.splitlines())
+    return {name: int(counters.get(name, 0)) for name in THROTTLE_COUNTERS}
+
+
+def load_state(unit: str) -> dict[str, Any]:
+    """One running load: its kind and level (from the unit's name) and the CPU time it has used."""
+    kind, level = unit.removeprefix(f"{UNIT_PREFIX}load-").split("-")[:2]
+    used = call("systemctl", "--user", "show", "-p", "CPUUsageNSec", "--value", unit).strip()
+    return {
+        "unit": unit,
+        "kind": kind,
+        "level": level,
+        "cpu_usage_ns": int(used) if used.isdigit() else 0,
+    }
 
 
 def read_state() -> dict[str, Any]:
@@ -152,7 +191,8 @@ def verb_describe(args: list[str]) -> dict[str, Any]:
             "systemd": call("systemctl", "--version").splitlines()[0],
             "stress_ng": call("stress-ng", "--version").strip(),
             "loads": {f"{k}:{lvl}": " ".join(a) for k, lvl, a in LOAD_ARGS},
-            "injected_quota": INJECTED_QUOTA,
+            "injected_quota": f"{INJECTED_QUOTA} per {INJECTED_PERIOD}",
+            "online_cpus": os.cpu_count(),
         },
     }
 
@@ -224,7 +264,8 @@ def verb_reset(args: list[str]) -> dict[str, Any]:
 
 
 def verb_status(args: list[str]) -> dict[str, Any]:
-    """Whether the stub runs, its units, and target state read back from systemd."""
+    """Whether the stub runs, its units, target state read back from systemd (with each load's
+    CPU use), and the stage's throttle counters."""
     stage = unit_for("stage")
     return {
         "status": "ok",
@@ -232,8 +273,9 @@ def verb_status(args: list[str]) -> dict[str, Any]:
         "units": units(),
         "state": {
             "stage." + QUOTA: quota(stage) if stage else None,
-            "loads": units(f"{UNIT_PREFIX}load-*"),
+            "loads": [load_state(u) for u in units(f"{UNIT_PREFIX}load-*")],
         },
+        "parts": {"stage": throttling(stage)} if stage else {},
     }
 
 
@@ -249,7 +291,7 @@ def verb_load(args: list[str]) -> dict[str, Any]:
         call("systemctl", "--user", "stop", unit, ok_codes=(0, NOT_LOADED))
     if level == "idle":
         return {"status": "ok", "load": f"{kind}:idle"}
-    unit = f"{UNIT_PREFIX}load-{kind}-{time.time_ns()}.scope"
+    unit = f"{UNIT_PREFIX}load-{kind}-{level}-{time.time_ns()}.scope"
     argv = ["stress-ng", *levels[(kind, level)], "--timeout", LOAD_SAFETY_TIMEOUT, "--quiet"]
     with (run_dir() / f"stub-load-{kind}.log").open("ab") as log:
         subprocess.Popen(  # noqa: S603 -- DEV-001
@@ -283,7 +325,7 @@ def verb_inject(args: list[str]) -> dict[str, Any]:
     state = read_state()
     observed = set_quota(stage_unit(), INJECTED_QUOTA)
     write_state({**state, "stage_quota": INJECTED_QUOTA})
-    return {"status": "ok", "observed": {"stage." + QUOTA: observed}}
+    return {"status": "ok", "observed": observed}
 
 
 def verb_apply(args: list[str]) -> dict[str, Any]:
@@ -293,7 +335,7 @@ def verb_apply(args: list[str]) -> dict[str, Any]:
     state = read_state()
     observed = set_quota(stage_unit(), "")
     write_state({**state, "before_control": state.get("stage_quota", "")})
-    return {"status": "ok", "observed": {"stage." + QUOTA: observed}}
+    return {"status": "ok", "observed": observed}
 
 
 def verb_revert(args: list[str]) -> dict[str, Any]:
@@ -308,7 +350,7 @@ def verb_revert(args: list[str]) -> dict[str, Any]:
         write_state({key: value for key, value in state.items() if key != "before_control"})
     else:
         raise VerbError("usage: revert stage cpu-quota | revert stage-cpu-restore")
-    return {"status": "ok", "observed": {"stage." + QUOTA: observed}}
+    return {"status": "ok", "observed": observed}
 
 
 def verb_collect(args: list[str]) -> dict[str, Any]:

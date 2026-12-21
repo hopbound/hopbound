@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: the stub's timing contract, assumed, not agreed with anyone. A verdict against it on a
+# virtual run checks the tool; it says nothing about a product.
+schema: hopbound/contract/v0
+version: "1"
+contracts:
+  - id: stub-e2e
+    spans: [b-emit, b-sink]
+    definition: reaction_time
+    objective:
+      statistic: quantile
+      quantile: 0.99
+      # 4 ms = the stage's configured work, 1 ms per item, plus an allowance of 1 ms for each of
+      # the three processes an item passes through (its pipe transfer and one wait for the CPU).
+      threshold: { value: 4, unit: ms }
+      target_fraction: 0.99
+      window: run
+    min_items: 100
+    conditions:
+      - { id: idle, aggressors: [] }
+      - { id: cpu-high, aggressors: [{ id: cpu, level: high }] }
+    status: assumed
+    source: "the stub's configuration (targets/stub): 1 ms of work every 10 ms"
+    date: "2026-12-20"

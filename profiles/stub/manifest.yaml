@@ -11,9 +11,9 @@ capture_s: 5
 loads:
   - { id: cpu, levels: [idle, high] }
 arms:
-  - { id: R0, load: { cpu: idle } }
-  - { id: R1, load: { cpu: high } }
+  - { id: R0, condition: idle, load: { cpu: idle } }
+  - { id: R1, condition: cpu-high, load: { cpu: high } }
 repetitions: 1
 decision:
   noise_rule: range
-  pass: [{ contract: stub-budget, branch: main }]
+  pass: [{ contract: stub-e2e, branch: main }]

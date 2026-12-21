@@ -227,8 +227,8 @@ def test_defaults_for_every_field_but_chain_and_pass(tmp_path: Path) -> None:
 def test_stub_manifest_loads() -> None:
     plan = load_plan(STUB / "manifest.yaml")
     assert plan.effective["arms"] == [
-        {"id": "R0", "load": {"cpu": "idle"}},
-        {"id": "R1", "load": {"cpu": "high"}},
+        {"id": "R0", "condition": "idle", "load": {"cpu": "idle"}},
+        {"id": "R1", "condition": "cpu-high", "load": {"cpu": "high"}},
     ]
 
 
