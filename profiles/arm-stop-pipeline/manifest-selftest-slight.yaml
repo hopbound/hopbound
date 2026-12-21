@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: the loop three times on a cause too small to matter: a detector quota of 1 ms in every 3 ms
+# delays an item by at most 3 ms, which the contract's margin holds. No loop may attribute anything.
+# Periods: the profile's defaults, camera 100 ms and stop decision 5 ms, as the contract assumes.
+schema: hopbound/manifest/v0
+target: { profile: profiles/arm-stop-pipeline, version: 0.1.0 }
+chain: profiles/arm-stop-pipeline/chain.yaml
+port: profiles/arm-stop-pipeline/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 12
+arms:
+  - { id: control, condition: idle, cause: none }
+  - { id: candidate, condition: idle, cause: detector cpu-quota slight }
+repetitions: 3
+decision:
+  noise_rule: range
+  pass: [{ contract: arm-stop-e2e, branch: main }]
+selftest: { count: 3, expected_outcome: no verdict }

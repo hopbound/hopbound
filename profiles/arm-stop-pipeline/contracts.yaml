@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: the robot chain's timing contract, assumed, not agreed with anyone. A verdict against it on
+# a virtual run checks the tool; it says nothing about a product.
+schema: hopbound/contract/v0
+version: "1"
+contracts:
+  - id: arm-stop-e2e
+    spans: [camera-start, stop_decision-pub]
+    definition: reaction_time
+    objective:
+      # 95 % of the items, not 99 %: a detector paused just after it publishes delays the transport
+      # hop, which belongs to its consumer. A quota does that to about one item in a hundred, where
+      # a 99 % quantile looks, and it can then name the wrong component.
+      statistic: quantile
+      quantile: 0.95
+      # From the target's configuration, camera 100 ms and stop decision 5 ms:
+      #   compute, as coded: 0.5 + 2.0 + 1.0 ms              3.5 ms
+      #   transport, two hops, allowed                       0.5 ms
+      #   sampling wait: at most one decision period         5.0 ms, plus wake-up jitter
+      # which stays under 10 ms wherever in the period a run starts. 13 ms adds a margin of 3 ms:
+      # below it a delay is tolerated, above it the chain is late.
+      threshold: { value: 13.0, unit: ms }
+      target_fraction: 0.95
+      window: run
+    min_items: 100
+    conditions:
+      - { id: idle, aggressors: [] }
+      - { id: cpu-high, aggressors: [{ id: cpu, level: high }] }
+    status: assumed
+    source: "the target's configuration: camera 100 ms, stop decision 5 ms, work 0.5, 2.0 and 1.0 ms"
+    date: "2026-12-21"

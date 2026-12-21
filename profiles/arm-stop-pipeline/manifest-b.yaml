@@ -2,7 +2,8 @@
 # Copyright 2026 Lei Zhou
 # Method: run B (camera 100 ms, stop decision 20 ms). Start the run with
 # ARM_STOP_CAMERA_MS=100 ARM_STOP_DECISION_MS=20 in the environment; describe records them.
-# Every capture is tagged virtual; no result is published.
+# The contract assumes another decision period, so its check says `outside`: these runs are measured
+# only. Every capture is tagged virtual; no result is published.
 schema: hopbound/manifest/v0
 target: { profile: profiles/arm-stop-pipeline, version: 0.1.0 }
 chain: profiles/arm-stop-pipeline/chain.yaml
@@ -11,8 +12,8 @@ mode: scored
 provenance: [virtual]
 capture_s: 60
 arms:
-  - { id: R0 }
+  - { id: R0, condition: decision-20-ms }
 repetitions: 1
 decision:
   noise_rule: range
-  pass: [{ contract: arm-stop-budget, branch: main }]
+  pass: [{ contract: arm-stop-e2e, branch: main }]

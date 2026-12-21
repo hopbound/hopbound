@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: the loop three times on a planted cause, the detector's CPU quota cut. Each loop must start
+# from a contract failure, attribute the detector and end verified. Tagged virtual and self-test.
+# Periods: the profile's defaults, camera 100 ms and stop decision 5 ms, as the contract assumes.
+schema: hopbound/manifest/v0
+target: { profile: profiles/arm-stop-pipeline, version: 0.1.0 }
+chain: profiles/arm-stop-pipeline/chain.yaml
+port: profiles/arm-stop-pipeline/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 12
+arms:
+  - { id: control, condition: idle, cause: none }
+  - { id: candidate, condition: idle, cause: detector cpu-quota }
+repetitions: 3
+decision:
+  noise_rule: range
+  pass: [{ contract: arm-stop-e2e, branch: main }]
+selftest:
+  count: 3
+  expected_component: detector
+  # Written before the run, from the configuration: work w = 2 ms per item, budget b = 1.02 ms in
+  # every P = 17 ms. An item that is stopped waits for the next refill, at most P. A run has about
+  # 120 items and the refill meets them at every phase, so the 95 % quantile is close to the longest
+  # wait: P less a few ms, less the work the item still has to do anyway. Band for the shift of the
+  # detector's compute: 11 to 18 ms.
+  band: { low: { value: 11, unit: ms }, high: { value: 18, unit: ms } }

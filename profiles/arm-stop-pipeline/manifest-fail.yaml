@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: the contract check on a detector whose CPU quota is cut: the contract must fail.
+# Periods: the profile's defaults, camera 100 ms and stop decision 5 ms, as the contract assumes.
+schema: hopbound/manifest/v0
+target: { profile: profiles/arm-stop-pipeline, version: 0.1.0 }
+chain: profiles/arm-stop-pipeline/chain.yaml
+port: profiles/arm-stop-pipeline/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 12
+arms:
+  - { id: cut, condition: idle, cause: detector cpu-quota }
+repetitions: 1
+decision:
+  noise_rule: range
+  pass: [{ contract: arm-stop-e2e, branch: main }]

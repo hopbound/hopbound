@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: negative control of the loop. The candidate has no cause either, so there is no violation
+# and the loop must end without a verdict.
+# Periods: the profile's defaults, camera 100 ms and stop decision 5 ms, as the contract assumes.
+schema: hopbound/manifest/v0
+target: { profile: profiles/arm-stop-pipeline, version: 0.1.0 }
+chain: profiles/arm-stop-pipeline/chain.yaml
+port: profiles/arm-stop-pipeline/port.yaml
+mode: scored
+provenance: [virtual, self-test]
+capture_s: 12
+arms:
+  - { id: control, condition: idle, cause: none }
+  - { id: candidate, condition: idle, cause: none }
+repetitions: 3
+decision:
+  noise_rule: range
+  pass: [{ contract: arm-stop-e2e, branch: main }]

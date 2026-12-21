@@ -21,7 +21,10 @@ import pytest
 from hopbound.cli import main
 from hopbound.fixture.runner import Fixture
 from hopbound.instrument.adapters import parse_stages
+from hopbound.instrument.comply import load_contracts
 from hopbound.instrument.files import load
+from hopbound.method.loop import check_plan, expectation
+from hopbound.method.plan import load_plan
 
 PROFILE = Path(__file__).resolve().parent.parent / "profiles" / "arm-stop-pipeline"
 FILES = sorted(PROFILE.glob("*.yaml"))
@@ -44,9 +47,17 @@ BURST = _script("rt_burst")
 def test_profile_has_every_file() -> None:
     assert [f.name for f in FILES] == [
         "chain.yaml",
+        "contracts.yaml",
         "fixture.yaml",
         "manifest-a.yaml",
         "manifest-b.yaml",
+        "manifest-fail.yaml",
+        "manifest-loop.yaml",
+        "manifest-no-violation.yaml",
+        "manifest-outcomes.yaml",
+        "manifest-selftest-neighbour.yaml",
+        "manifest-selftest-quota.yaml",
+        "manifest-selftest-slight.yaml",
         "port.yaml",
         "probes.yaml",
     ]
@@ -84,12 +95,61 @@ def test_probe_stages_give_exactly_the_chain_boundaries() -> None:
     assert chain["correlation"]["pairing"].startswith("publish->take")
 
 
-def test_manifests_differ_only_by_their_run_comment() -> None:
-    a = load(PROFILE / "manifest-a.yaml", expect="manifest").data
-    b = load(PROFILE / "manifest-b.yaml", expect="manifest").data
-    assert a == b
-    assert a["capture_s"] == 60
-    assert a["provenance"] == ["virtual"]
+def test_the_measuring_manifests_run_outside_the_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Their decision periods are not the one the contract assumes, so it must give no verdict."""
+    monkeypatch.chdir(PROFILE.parent.parent)
+    for name, condition in (("a", "decision-100-ms"), ("b", "decision-20-ms")):
+        plan = load_plan(PROFILE / f"manifest-{name}.yaml")
+        assert plan.effective["capture_s"] == 60
+        assert plan.effective["provenance"] == ["virtual"]
+        assert [arm["condition"] for arm in plan.effective["arms"]] == [condition]
+        assumed = plan.contracts.by_id["arm-stop-e2e"]["conditions"]
+        assert condition not in {c["id"] for c in assumed}
+
+
+def test_the_threshold_follows_from_the_configuration() -> None:
+    contracts = load_contracts(PROFILE / "contracts.yaml")
+    (contract,) = contracts.by_id.values()
+    camera_ms, decision_ms = TIP.DEFAULT_MS
+    assert contract["status"] == "assumed"
+    assert f"camera {camera_ms} ms, stop decision {decision_ms} ms" in contract["source"]
+    nominal_ms = 0.5 + 2.0 + 1.0 + 0.5 + decision_ms
+    slight_ms = TIP.QUOTA_US["slight"][1] / 1000
+    threshold = contract["objective"]["threshold"]
+    assert threshold["unit"] == "ms"
+    assert nominal_ms + slight_ms < threshold["value"]  # the slight quota is within the margin
+    # each cause's longest delay alone uses up the margin at every phase of the decision period
+    assert nominal_ms - decision_ms + TIP.QUOTA_US["cut"][1] / 1000 > threshold["value"]
+    assert nominal_ms - decision_ms + int(TIP.WORKER_BURST[0]) > threshold["value"]
+
+
+@pytest.mark.parametrize(
+    ("name", "cause", "expected"),
+    [
+        ("loop", "detector cpu-quota", None),
+        ("no-violation", "none", None),
+        ("selftest-quota", "detector cpu-quota", {"expected_component": "detector"}),
+        ("selftest-neighbour", "decision rt-neighbour", {"expected_component": "decision"}),
+        ("selftest-slight", "detector cpu-quota slight", {"expected_outcome": "no verdict"}),
+    ],
+)
+def test_the_loop_manifests_are_usable(
+    monkeypatch: pytest.MonkeyPatch, name: str, cause: str, expected: dict[str, str] | None
+) -> None:
+    monkeypatch.chdir(PROFILE.parent.parent)
+    plan = load_plan(PROFILE / f"manifest-{name}.yaml")
+    check_plan(plan)
+    assert {a["id"]: a["cause"] for a in plan.effective["arms"]} == {
+        "control": "none",
+        "candidate": cause,
+    }
+    assert (plan.effective["repetitions"], plan.effective["capture_s"]) == (3, 12)
+    assert set(plan.effective["provenance"]) == {"virtual", "self-test"}
+    if expected is not None:
+        declared = plan.effective["selftest"]
+        assert declared["count"] == 3
+        assert expected.items() <= declared.items()
+        expectation(plan, load(PROFILE / "chain.yaml", expect="chain").data)
 
 
 # verbs through a fake docker and a fake /proc and /sys
