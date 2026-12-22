@@ -406,6 +406,12 @@ def _expecting(item: dict[str, Any]) -> dict[str, Any]:
 
 
 AFTER = {"step": "start"}
+QUIET = {
+    "kind": "no_match",
+    "probe": "p",
+    "pattern": "x",
+    "alive": {"pattern": "y", "every_s": 1},
+}
 EXPECTS: list[tuple[dict[str, Any], str]] = [
     ({"kind": "status_reports", "up": ["x"]}, "up"),
     ({"kind": "steps_seen", "probe": "p", "boundary": "b"}, "boundary"),
@@ -424,7 +430,8 @@ EXPECTS: list[tuple[dict[str, Any], str]] = [
         },
         "region",
     ),
-    ({"kind": "no_match", "probe": "p", "pattern": "x"}, "pattern"),
+    (QUIET, "pattern"),
+    (QUIET, "alive"),
 ]
 
 

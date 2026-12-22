@@ -21,6 +21,7 @@ the kernel changes the rate at most once a second and nobody sets the time in be
 that state between two anchors is invisible at both). Both include the 1 us resolution of the
 format's stamps.
 
+An offset the discipline is working off is no fault: the slew it causes is inside ``err_bound_ns``.
 A segment across which realtime was stepped, or whose discipline changed, gives its frames the
 timing class ``order``: they came in this sequence, their times carry no claim. So do frames before
 the first anchor or after the last: a mapping is not used outside its span.
@@ -61,8 +62,7 @@ FREQ_SCALE = 65536 * 1_000_000  # timex.freq: ppm with a 16-bit fraction
 MAX_TICKADJ = 500e-6  # Linux v6.8 kernel/time/ntp.c:43 `#define MAX_TICKADJ 500LL /* usecs */`
 SHIFT_PLL = 2  # the same file, lines 130 and 212: the offset is worked off by this shift
 MAX_SHIFT = 62
-STA_PLL, STA_NANO = 0x0001, 0x2000
-OFFSET_LIMIT_NS = 1_000_000
+STA_NANO = 0x2000
 
 _FRAME = re.compile(
     r"\(([0-9]+)\.([0-9]{6})\) (\S+) ([0-9A-Fa-f]{3}|[0-9A-Fa-f]{8})#"
@@ -143,8 +143,6 @@ def _disciplined(a: Anchor, b: Anchor) -> str | None:
     if min(a.adj, b.adj) < 0:
         return "adjtimex failed"
     if (a.tick, a.constant, a.status) != (b.tick, b.constant, b.status):
-        return "discipline-changed"
-    if a.status & STA_PLL and max(a.offset_ns, b.offset_ns) > OFFSET_LIMIT_NS:
         return "discipline-changed"
     return None
 

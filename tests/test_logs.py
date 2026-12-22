@@ -309,6 +309,17 @@ def test_the_regions_a_file_can_speak_of(tmp_path: Path) -> None:
     assert read("display", jsonl(tmp_path / "e", named), DISPLAY)[1].regions == {"left", "red"}
 
 
+def test_the_region_that_is_lit_whenever_the_display_can_be_read(tmp_path: Path) -> None:
+    probe = {**DISPLAY, "args": {**DISPLAY["args"], "lit_region": "zone"}}
+    dark = [grab(0, red="off", zone="on"), grab(1, red="off", zone="off")]
+    events, adapter = read("display", jsonl(tmp_path / "d", CONFIRMED, *dark), probe)
+    assert {e.attrs["lit_region"] for e in events} == {"zone"}
+    assert "1 grab(s) with region zone not on: not readable" in adapter.report
+    assert adapter.unusable is None
+    _, without = read("display", jsonl(tmp_path / "e", CONFIRMED, grab(0, red="off")), probe)
+    assert without.unusable == "region zone not calibrated: not judged"
+
+
 def test_missed_grabs_are_lost_when_they_were(tmp_path: Path) -> None:
     path = jsonl(tmp_path / "d", CONFIRMED, *(grab(s, red="off") for s in (0, 1, 4, 5)))
     _, adapter = read("display", path, DISPLAY)

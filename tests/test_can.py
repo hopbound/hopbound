@@ -215,7 +215,6 @@ def test_a_steady_drift_is_no_step(ppm: float) -> None:
         ({"tick": 10001}, "discipline-changed"),
         ({"constant": 6}, "discipline-changed"),
         ({"status": 0x2041}, "discipline-changed"),
-        ({"offset": 1_000_001}, "discipline-changed"),
         ({"adj": -1}, "adjtimex failed"),
     ],
 )
@@ -227,6 +226,20 @@ def test_a_changed_discipline_marks_the_segments_beside_it(
     events, adapter = read(log.write(tmp_path / "can.log", [(t, SPEED) for t in at]))
     assert [e.attrs["timing"] == "order" for e in events] == [i in (3, 4) for i in range(7)]
     assert f"2 frame(s) only ordered: {why}" in adapter.report
+
+
+@pytest.mark.parametrize("status", [0x2001, 0x0001])  # an offset in ns, and in us
+def test_an_offset_being_worked_off_is_mapped_within_the_bound(tmp_path: Path, status: int) -> None:
+    """5 ms, worked off by 1/512 of what is left each second: the rate differs by up to 10 ppm."""
+    offset = 5 * MS if status & 0x2000 else 5000
+    states = {str(i): {"offset": offset, "status": status} for i in range(8)}
+    log = Log(drifting(20.0 + 5000 / 512), state=states)
+    at = [i * 9 * MS for i in range(1, 75)]
+    events, adapter = read(log.write(tmp_path / "can.log", [(t, SPEED) for t in at]))
+    assert {e.attrs["timing"] for e in events} == {"mapped"}
+    assert not any("only ordered" in line for line in adapter.report)
+    for event, since in zip(events, at, strict=True):
+        assert abs(event.t - (RAW0 + since)) <= event.attrs["err_bound_ns"]
 
 
 def test_frames_outside_the_anchors_are_only_ordered(tmp_path: Path) -> None:

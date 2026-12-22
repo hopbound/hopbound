@@ -27,7 +27,9 @@ which is lost. ``args.patterns`` (name -> regular expression) names what a line 
 "frame_sha256": "...", "regions": {"<name>": "on" | "off" | "unknown"}}``. An event is made when a
 region changes: it did between the start of the grab before and the end of this one. A grab missing
 from the period is lost. Regions a person has not confirmed make the probe unusable, which is no
-fault of the target's."""
+fault of the target's. ``args.lit_region`` names a region that is ``on`` whenever the display can be
+read at all: in a grab where it is not, no other region says anything. It is copied into ``attrs``,
+and a file that was not calibrated for it makes the probe unusable."""
 
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median_low
 from typing import Any
@@ -318,9 +320,18 @@ class DisplayAdapter(_Reader):
             *(g.regions for g in grabs)
         )
         self._summarise(grabs)
+        lit = probe.get("args", {}).get("lit_region")
+        if lit is not None:
+            if self.unusable is None and lit not in self.regions:
+                self.unusable = f"region {lit} not calibrated: not judged"
+            dark = sum(g.regions.get(lit) != "on" for g in grabs)
+            if dark:
+                self.report.append(f"{dark} grab(s) with region {lit} not on: not readable")
         served = sorted(_served(chain, probe))
         boundary = served[0] if len(served) == 1 else str(probe["id"])
-        yield from self._events(raw_path.name, (boundary, timing_of(probe, SAMPLED)), grabs)
+        fixed = {} if lit is None else {"lit_region": lit}
+        for event in self._events(raw_path.name, (boundary, timing_of(probe, SAMPLED)), grabs):
+            yield replace(event, attrs={**event.attrs, **fixed})
 
     def _missed(self, a: _Grab, b: _Grab, period: int) -> None:
         missing = round((b.t0 - a.t0) / period) - 1

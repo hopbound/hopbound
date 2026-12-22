@@ -19,7 +19,7 @@ import shutil
 import struct
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,14 @@ SECTION = struct.Struct("<IIQQQQIIQQ")
 NOTE = struct.Struct("<III")
 
 
+def _home() -> Path | None:
+    """The user's home directory; None for a user without one, as in some containers."""
+    try:
+        return Path.home()
+    except RuntimeError:
+        return None
+
+
 @dataclass(frozen=True)
 class Roots:
     """Where the host is read (tests point these elsewhere)."""
@@ -52,11 +60,13 @@ class Roots:
     boot: Path = Path("/boot")
     proc: Path = Path("/proc")
     tracefs: Path = Path("/sys/kernel/tracing")
-    home: Path = Path.home()
+    home: Path | None = field(default_factory=_home)
 
 
-def _shown(path: Path, home: Path) -> str:
-    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
+def _shown(path: Path, home: Path | None) -> str:
+    if home is None or not path.is_relative_to(home):
+        return str(path)
+    return f"~/{path.relative_to(home)}"
 
 
 def _text(path: Path) -> str | None:
@@ -137,7 +147,7 @@ def _find(name: str, given: Mapping[str, Path], search: Sequence[Path]) -> Path 
     return Path(found) if found else None
 
 
-def _binary(name: str, path: Path | None, home: Path) -> dict[str, Any]:
+def _binary(name: str, path: Path | None, home: Path | None) -> dict[str, Any]:
     if path is None:
         return {"name": name, "found": False, "reason": "not found"}
     path = path.resolve()

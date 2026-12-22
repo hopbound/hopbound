@@ -289,13 +289,32 @@
                     "pattern": {
                       "type": "string",
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                    },
+                    "alive": {
+                      "type": "object",
+                      "properties": {
+                        "pattern": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                        },
+                        "every_s": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "pattern",
+                        "every_s"
+                      ]
                     }
                   },
                   "additionalProperties": false,
                   "required": [
                     "kind",
                     "probe",
-                    "pattern"
+                    "pattern",
+                    "alive"
                   ]
                 }
               ]

@@ -75,6 +75,9 @@ class Decoded:
     by_probe: Mapping[str, tuple[Event, ...]] = field(default_factory=dict)
     reports: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # what to tell a reader
     regions: Mapping[str, frozenset[str]] = field(default_factory=dict)  # a display's, calibrated
+    clocks: Mapping[str, str] = field(default_factory=dict)  # probe -> the clock of its domain
+    opened: int = 0  # when the window opened, on the reference clock
+    opening: Mapping[str, Event] = field(default_factory=dict)  # probe -> its last event before
 
 
 def sha256_file(path: Path) -> str:
@@ -187,6 +190,18 @@ class _Window:
             return "no_pairs"
         return "in" if bounds[0] < event.t < bounds[1] else "out"
 
+    def last_before(self, events: list[Event]) -> Event | None:
+        """The last of ``events`` that lies before the window, on a mapped clock."""
+        found: tuple[int, Event] | None = None
+        for event in events:
+            clock_map = self.maps.get(event.clock)
+            if clock_map is None or not clock_map.aligned:
+                continue
+            t = clock_map.map(event.t)  # it was placed, so it lies in the mapping's span
+            if t < self.start and (found is None or t >= found[0]):
+                found = t, event
+        return found[1] if found is not None else None
+
     def excludes(self, clock: str, first: int, last: int) -> bool:
         """Whether a span of ``clock`` lies wholly before or wholly after the window. Unknown (no
         mapping, or outside its span) is no."""
@@ -260,6 +275,7 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
     by_probe: dict[str, tuple[Event, ...]] = {}
     reports: dict[str, tuple[str, ...]] = {}
     regions: dict[str, frozenset[str]] = {}
+    opening: dict[str, Event] = {}
     for probe in probes["probes"]:
         if probe["source"] not in ADAPTERS or probe["id"] not in raws:
             continue
@@ -276,6 +292,9 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         regions[probe["id"]] = getattr(adapter, "regions", frozenset())
         reports[probe["id"]] = tuple(getattr(adapter, "report", ()))
         no_pairs.update(e.clock for e in placed["no_pairs"])
+        before = window.last_before(placed["out"])
+        if before is not None:
+            opening[probe["id"]] = before
         kept, repeats = _first_only(placed["in"])
         lost = (
             adapter.lost
@@ -300,6 +319,9 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         by_probe,
         {p: lines for p, lines in reports.items() if lines},
         {p: names for p, names in regions.items() if names},
+        clocks,
+        window.start,
+        opening,
     )
 
 

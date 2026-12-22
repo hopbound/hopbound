@@ -121,6 +121,30 @@ def script_of(presence_check: Mapping[str, Any], fixture: Fixture, where: str) -
     return Script(steps[0], tuple(steps[1:-1]), steps[-1], repeat)
 
 
+def check_names(
+    presence_check: Mapping[str, Any],
+    probes: Mapping[str, Any],
+    chain: Mapping[str, Any],
+    where: str,
+) -> None:
+    """Refuse an ``expect`` item that names a probe, a pattern or a boundary the profile does not
+    have: nothing would ever be seen there, which is no answer."""
+    patterns = {p["id"]: p.get("args", {}).get("patterns", {}) for p in probes["probes"]}
+    served = {(b["probe"], b["id"]) for b in chain["boundaries"]}
+    for item in presence_check["expect"]:
+        said = f"{where}: check {presence_check['id']}: {item['kind']}"
+        if "probe" not in item:
+            continue
+        probe = item["probe"]
+        if probe not in patterns:
+            raise PlanError(f"{said}: the profile has no probe '{probe}'")
+        for one in (item, item.get("alive", {})):
+            if "pattern" in one and one["pattern"] not in patterns[probe]:
+                raise PlanError(f"{said}: probe {probe} declares no pattern '{one['pattern']}'")
+        if "boundary" in item and (probe, item["boundary"]) not in served:
+            raise PlanError(f"{said}: probe {probe} serves no boundary '{item['boundary']}'")
+
+
 def _id(step: Mapping[str, Any]) -> str:
     return str(step.get("id", step["action"]))
 
@@ -363,6 +387,8 @@ def presence(
     load_port(port)
     wanted = [c for c in declared if only in (None, c["id"])]
     checks = [(c, script_of(c, fixture, str(path))) for c in wanted]
+    for one in wanted:
+        check_names(one, probes, chain, str(path))
     identity = {
         "presence_sha256": sha256_file(path),
         "probes_sha256": sha256_file(profile / "probes.yaml"),

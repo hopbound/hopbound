@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import struct
+import sys
 from pathlib import Path
 
 import pytest
@@ -138,6 +140,24 @@ def test_the_renderer_is_found_through_the_emulator(
 def test_an_unreadable_configuration_is_none(tmp_path: Path) -> None:
     assert kernel_config(tmp_path / "absent") is None
     assert virtual_machines(tmp_path) == []
+
+
+def test_a_user_without_a_home_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As in a container that runs under a number no user has."""
+
+    def none() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", none)
+    spec = importlib.util.spec_from_file_location("host_again", str(host.__file__))
+    assert spec is not None and spec.loader is not None
+    again = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "host_again", again)
+    spec.loader.exec_module(again)
+    program = tmp_path / "prog"
+    program.write_bytes(elf())
+    (binary,) = again.read_host(["prog"], {"prog": program})["binaries"]
+    assert binary["path"] == str(program)
 
 
 def test_cli_host_on_this_host(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

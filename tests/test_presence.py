@@ -32,6 +32,12 @@ COMMON = (
     "def edge(name, n):\n"
     "    with open(os.path.join(run, name), 'a') as f:\n"
     "        f.write(json.dumps({'edge': n, 't': now(), 'clock': 'host-mono'}) + '\\n')\n"
+    "def note(probe, line):\n"
+    "    with open(os.path.join(run, probe + '.jsonl'), 'a') as f:\n"
+    "        f.write(json.dumps({'t': now(), 'line': line}) + '\\n')\n"
+    "def header(probe):\n"
+    "    with open(os.path.join(run, probe + '.jsonl'), 'w') as f:\n"
+    "        f.write(json.dumps({'clock_source': 'CLOCK_MONOTONIC'}) + '\\n')\n"
     "def say(**data):\n"
     "    print(json.dumps({'status': 'ok', **data}))\n"
 )
@@ -41,12 +47,34 @@ BODIES = {
         " verbs=['start'], environment={'binaries': {'prog': '/nonexistent'}})\n"
     ),
     "reset": "say()\n",
-    "start": "edge('in.jsonl', 0); edge('out.jsonl', 0); open(up, 'w').close(); say()\n",
+    "start": "header('p-log'); header('p-other')\n"
+    "edge('in.jsonl', 0); edge('out.jsonl', 0); open(up, 'w').close(); say()\n",
     "stop": "os.path.exists(up) and os.remove(up); say()\n",
     "status": "there = os.path.exists(up); say(running=there, one='up' if there else 'down')\n",
-    "stimulate": "edge('in.jsonl', 1); edge('out.jsonl', 1); say(steps=[], sent=1)\n",
+    "stimulate": "note('p-log', 'fine'); note('p-other', 'fine')\n"
+    "edge('in.jsonl', 1); edge('out.jsonl', 1); say(steps=[], sent=1)\n",
     "inject": "say()\n",
     "revert": "say()\n",
+}
+LOG_PROBES = [
+    {
+        "id": name,
+        "domain": "timer",
+        "source": "stamped-lines",
+        "finalized_by": "stop",
+        "args": {
+            "file": f"{name}.jsonl",
+            "clock_source": "CLOCK_MONOTONIC",
+            "patterns": {"x": "x marks", "fine": "fine"},
+        },
+    }
+    for name in ("p-log", "p-other")
+]
+QUIET = {
+    "kind": "no_match",
+    "probe": "p-log",
+    "pattern": "x",
+    "alive": {"pattern": "fine", "every_s": 90},
 }
 A1: dict[str, Any] = {
     "id": "A1",
@@ -78,6 +106,9 @@ def profile_with(root: Path, *checks: dict[str, Any], **bodies: str) -> Path:
         fixture["actions"][verb] = {"script": f"scripts/{verb}"}
     fixture["injections"] = INJECTIONS
     (profile / "fixture.yaml").write_text(yaml.safe_dump(fixture), encoding="utf-8")
+    probes = yaml.safe_load((profile / "probes.yaml").read_text(encoding="utf-8"))
+    probes["probes"] += LOG_PROBES
+    (profile / "probes.yaml").write_text(yaml.safe_dump(probes), encoding="utf-8")
     declared = {"schema": "hopbound/presence/v0", "checks": list(checks)}
     (profile / "presence.yaml").write_text(yaml.safe_dump(declared), encoding="utf-8")
     return profile
@@ -124,7 +155,7 @@ def test_action_times_are_on_the_window_s_clock(tmp_path: Path) -> None:
 
 
 def test_checks_with_the_same_steps_share_one_run(tmp_path: Path) -> None:
-    other = changed(A1, id="A2", expect=[{"kind": "no_match", "probe": "p-in", "pattern": "x"}])
+    other = changed(A1, id="A2", expect=[QUIET])
     apart = changed(A1, id="A3", steps=A1["steps"][:-1])
     out = tmp_path / "out"
     result = presence(profile_with(tmp_path, A1, apart, other), out)
@@ -178,14 +209,13 @@ def test_what_fails_a_check_whatever_it_expects(
 
 
 def test_loss_fails_only_the_checks_that_use_the_probe(tmp_path: Path) -> None:
-    rubbish = "open(os.path.join(run, 'in.jsonl'), 'a').write('rubbish\\n'); "
-    quiet = {"kind": "no_match", "pattern": "x"}
-    uses = changed(A1, id="A2", expect=[*A1["expect"], {**quiet, "probe": "p-in"}])
-    other = changed(A1, id="A3", expect=[{**quiet, "probe": "p-out"}])
+    rubbish = "open(os.path.join(run, 'p-log.jsonl'), 'a').write('rubbish\\n'); "
+    uses = changed(A1, id="A2", expect=[*A1["expect"], QUIET])
+    other = changed(A1, id="A3", expect=[{**QUIET, "probe": "p-other"}])
     profile = profile_with(tmp_path, A1, uses, other, stimulate=rubbish + BODIES["stimulate"])
     by_id = {c["id"]: c for c in presence(profile, tmp_path / "out")["checks"]}
     assert {i: c["status"] for i, c in by_id.items()} == {"A1": "pass", "A2": "fail", "A3": "pass"}
-    lost = "instrument loss: p-in 1"
+    lost = "instrument loss: p-log 1"
     assert by_id["A2"]["reasons"] == [f"cycle 1: {lost}", f"cycle 2: {lost}"]
     for one in by_id.values():  # reported whatever the check uses
         assert all(lost in capture["report"] for capture in one["captures"])
@@ -233,13 +263,23 @@ AFTER = {
         ({"steps": steps(cause("inject", "gauge"), cause("inject", "gauge"))}, "once per run"),
         ({"steps": steps(cause("revert", "gauge"))}, "declared not revertible"),
         ({"expect": [AFTER]}, "no single step 'inject'"),
+        ({"expect": [{**QUIET, "probe": "p-lgo"}]}, "no_match: the profile has no probe 'p-lgo'"),
+        ({"expect": [{**QUIET, "pattern": "y"}]}, "probe p-log declares no pattern 'y'"),
+        (
+            {"expect": [{**QUIET, "alive": {"pattern": "fnie", "every_s": 1}}]},
+            "probe p-log declares no pattern 'fnie'",
+        ),
+        (
+            {"expect": [{"kind": "steps_seen", "probe": "p-in", "boundary": "b-out"}]},
+            "steps_seen: probe p-in serves no boundary 'b-out'",
+        ),
         (
             {"steps": steps(cause("inject", "ecu"), cause("inject", "ecu")), "expect": [AFTER]},
             "no single step 'inject'",
         ),
     ],
 )
-def test_steps_that_cannot_run_are_refused_before_any_action(
+def test_what_cannot_run_or_be_judged_is_refused_before_any_action(
     tmp_path: Path, fields: dict[str, Any], reason: str
 ) -> None:
     profile = profile_with(tmp_path, changed(A1, **fields))

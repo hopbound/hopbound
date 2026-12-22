@@ -14,14 +14,21 @@ means depends on the event's timing class:
   by it does not show that the event followed the action.
 * ``order``: no time is claimed, so such an event never meets an item that compares times.
 
+A clock whose mapping is off by more than a quarter of the shortest time an item must tell apart
+(between two steps, or the time it allows) judges nothing: the item fails and names the clock.
+
+Silence counts only at a probe whose source is shown alive all through the window. A region of a
+display counts only in a grab that can be read.
+
 A judge uses what the actions returned (which steps were sent, and when) and what the probes saw. It
 never takes a profile's declaration as evidence.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from types import MappingProxyType
 from typing import Any
 
@@ -33,7 +40,8 @@ SAMPLED, ORDER = "sampled", "order"
 UNKNOWN, ON = "unknown", "on"
 OBSCURED = "display obscured or unreadable"
 UP = "up"
-NS_PER_S = 1_000_000_000
+NS_PER_S, NS_PER_MS = 1_000_000_000, 1_000_000
+FINER = 4  # a clock's error may be at most this fraction of the shortest time to tell apart
 
 
 @dataclass(frozen=True)
@@ -91,11 +99,12 @@ class View:
 
     def events(self, probe: str) -> list[Placed]:
         """The probe's events, those with a time first and in time order."""
-        placed = [self._place(probe, e) for e in self.decoded.by_probe.get(probe, ())]
+        placed = [self.place(probe, e) for e in self.decoded.by_probe.get(probe, ())]
         timed = sorted((p for p in placed if p.t is not None), key=lambda p: p.t or 0)
         return [*timed, *(p for p in placed if p.t is None)]
 
-    def _place(self, probe: str, event: Event) -> Placed:
+    def place(self, probe: str, event: Event) -> Placed:
+        """An event on the reference clock, as far as its time can be compared."""
         clock_map = self.decoded.maps.get(event.clock)
         timing = event.attrs.get("timing")
         if timing == ORDER or clock_map is None or not clock_map.aligned:
@@ -156,6 +165,15 @@ def steps_of(action: Action) -> list[Step] | None:
     return steps
 
 
+def _too_coarse(probe: str, shortest: int, view: View) -> str | None:
+    """Why the probe's clock is mapped too roughly to tell ``shortest`` ns apart, if it is."""
+    clock = view.decoded.clocks.get(probe, "")
+    clock_map = view.decoded.maps.get(clock)
+    if clock_map is None or not clock_map.aligned or clock_map.error * FINER <= shortest:
+        return None
+    return f"clock {clock}: error {float(clock_map.error) / NS_PER_MS:g} ms too large"
+
+
 def _status_reports(item: Mapping[str, Any], view: View) -> Verdict:
     asked = [a for a in view.actions if a.verb == "status"]
     if not asked:
@@ -171,25 +189,34 @@ def _status_reports(item: Mapping[str, Any], view: View) -> Verdict:
 
 def _wanted_steps(
     signals: Mapping[str, str] | None, view: View
-) -> Iterator[tuple[Step, str, int]] | None:
-    """(step, the name its signal has at the probe, when the next step was sent)."""
+) -> list[tuple[Step, str, int]] | str:
+    """(step, the name its signal has at the probe, when the next step was sent), or why there is
+    nothing to look for."""
+    none = "stimulate reported no steps to look for"
     sent: list[Step] = []
     for action in (a for a in view.actions if a.verb == "stimulate"):
         steps = steps_of(action)
         if steps is None:
-            return None
+            return none
         sent += steps
+    if not sent:
+        return none
+    unsent = sorted(set(signals or ()) - {s.signal for s in sent})
+    if unsent:
+        return f"no step sent {', '.join(unsent)}"
     ends = [*(s.t for s in sent[1:]), view.window_end]
     names = signals if signals is not None else {s.signal: s.signal for s in sent}
-    found = [(s, names[s.signal], e) for s, e in zip(sent, ends, strict=False) if s.signal in names]
-    return iter(found) if found else None
+    return [(s, names[s.signal], e) for s, e in zip(sent, ends, strict=True) if s.signal in names]
 
 
 def _steps_seen(item: Mapping[str, Any], view: View) -> Verdict:
     wanted = _wanted_steps(item.get("signals"), view)
-    if wanted is None:
-        return _fail("stimulate reported no steps to look for")
+    if isinstance(wanted, str):
+        return _fail(wanted)
     probe = item["probe"]
+    coarse = _too_coarse(probe, min(limit - step.t for step, _, limit in wanted), view)
+    if coarse is not None:
+        return _fail(coarse)
     events = [p for p in view.events(probe) if p.event.boundary == item["boundary"]]
     timed = [p for p in events if p.t is not None]
     evidence: list[str] = []
@@ -256,6 +283,9 @@ def _match_within(item: Mapping[str, Any], view: View) -> Verdict:
     if isinstance(moment, str):
         return _fail(moment)
     start, limit = moment[0], moment[1] + round(item["within_s"] * NS_PER_S)
+    coarse = _too_coarse(item["probe"], round(item["within_s"] * NS_PER_S), view)
+    if coarse is not None:
+        return _fail(coarse)
     matching = [p for p in view.events(item["probe"]) if _matches(p.event, item)]
     for one in matching:
         if one.t is not None and start <= one.t + one.error and one.t <= limit:
@@ -277,46 +307,113 @@ def _not_judged(item: Mapping[str, Any], view: View) -> str | None:
     return unusable
 
 
+@dataclass(frozen=True)
+class _Grab:
+    """A grab in which something of interest to an item changed: when it was made, and what it says
+    of the item's region, or None when it cannot be read."""
+
+    t: int
+    reading: str | None
+    placed: Placed
+
+
+def _reading(event: Event, region: str) -> str | None:
+    """A region's state in a grab. Unless the region that is lit whenever the display can be read is
+    on, the grab shows something else, or nothing."""
+    regions, lit = event.attrs.get("regions", {}), event.attrs.get("lit_region")
+    if lit not in (None, region) and regions.get(lit) != ON:
+        return None
+    state = regions.get(region, UNKNOWN)
+    return None if state == UNKNOWN else str(state)
+
+
+def _grabs(item: Mapping[str, Any], view: View) -> list[_Grab]:
+    """The grabs of the window in which the item's region or the lit one changed, after the state
+    the window opened with. A grab is timed itself, also the first one, whose change is not."""
+    probe, region = item["probe"], item["region"]
+    opening = view.decoded.opening.get(probe)
+    placed_first = [] if opening is None else [view.place(probe, opening)]
+    found = []
+    for placed in [*placed_first, *view.events(probe)]:
+        event = placed.event
+        clock_map = view.decoded.maps.get(event.clock)
+        t = _mapped(clock_map, event.t) if clock_map is not None else None
+        if t is None or (
+            event is not opening
+            and event.attrs.get("region") not in (region, event.attrs.get("lit_region"))
+        ):
+            continue
+        found.append(_Grab(t, _reading(event, region), placed))
+    return sorted(found, key=lambda g: g.t)
+
+
 def _display_shows(item: Mapping[str, Any], view: View) -> Verdict:
     not_judged = _not_judged(item, view)
     if not_judged is not None:
         return _fail(not_judged)
     region, state = item["region"], item["state"]
-    changes = [p for p in view.events(item["probe"]) if p.event.attrs.get("region") == region]
-    if state == ON and not any(p.event.attrs.get("state") == ON for p in changes):
-        states = {p.event.attrs.get(k) for p in changes for k in ("state", "was")}
-        if UNKNOWN not in states:
-            return _fail(f"{region.replace('-', ' ')} never seen on the host display")
-        return _fail(f"{OBSCURED}: region {region}", [_said(p.event) for p in changes], changes)
     moment = _moment(item["after"], view)
     if isinstance(moment, str):
         return _fail(moment)
     start, limit = moment[0], moment[1] + round(item["within_s"] * NS_PER_S)
-    held = changes[0].event.attrs.get("was") if changes else None  # its state as the action began
+    coarse = _too_coarse(item["probe"], round(item["within_s"] * NS_PER_S), view)
+    if coarse is not None:
+        return _fail(coarse)
+    grabs = _grabs(item, view)
+    before = [g for g in grabs if g.t < start]
+    known = next((g.reading for g in reversed(before) if g.reading is not None), None)
+    unreadable = bool(before) and before[-1].reading is None  # as the action began
     during: list[Placed] = []
-    for one in changes:
-        if one.t is None or one.t > limit:
-            break
-        if one.t < start:
-            held = one.event.attrs.get("state")
+    for grab in (g for g in grabs if start <= g.t <= limit):
+        during.append(grab.placed)
+        if grab.reading is None:
+            unreadable = True
             continue
-        during.append(one)
-        if one.event.attrs.get("state") == state:
+        if grab.reading == state and known != state and grab.placed.t is not None:
             return Verdict(True, None, tuple(_said(p.event) for p in during), tuple(during))
-    unreadable = held == UNKNOWN or any(p.event.attrs.get("state") == UNKNOWN for p in during)
+        known = grab.reading
     reason = f"region {region} not {state} within {item['within_s']:g} s of {item['after']['step']}"
-    return _fail(
-        f"{OBSCURED}: {reason}" if unreadable else reason, [_said(p.event) for p in during], during
-    )
+    untimed = "" if grabs else view.why_untimed(item["probe"])
+    if unreadable:
+        reason = f"{OBSCURED}: {reason}"
+    elif untimed:
+        reason += untimed
+    elif state == ON and all(g.reading != ON for g in grabs):
+        reason = f"{region.replace('-', ' ')} never seen on the host display"
+    return _fail(reason, [_said(p.event) for p in during], during)
+
+
+def _not_alive(item: Mapping[str, Any], view: View) -> str | None:
+    """What is missing of the lines that show a probe's source alive all through the window."""
+    pattern, every_s = item["alive"]["pattern"], item["alive"]["every_s"]
+    seen = [
+        p.t
+        for p in view.events(item["probe"])
+        if p.t is not None and pattern in p.event.attrs.get("match", ())
+    ]
+    if not seen:
+        return f"no {pattern} in the window{view.why_untimed(item['probe'])}"
+    longest = max(b - a for a, b in pairwise([view.decoded.opened, *seen, view.window_end]))
+    if longest <= round(every_s * NS_PER_S):
+        return None
+    return f"no {pattern} for {longest / NS_PER_S:.3f} s, {every_s:g} s allowed"
 
 
 def _no_match(item: Mapping[str, Any], view: View) -> Verdict:
-    events = view.events(item["probe"])
+    """Nothing matching, at a probe whose source is shown alive: silence alone says nothing."""
+    probe = item["probe"]
+    events = view.events(probe)
     found = [p for p in events if _matches(p.event, item)]
     if found:
         lines = [_said(p.event) for p in found]
-        return _fail(f"{_what(item)} at {item['probe']}: {len(found)} time(s)", lines, found)
-    return Verdict(True, None, (f"{len(events)} event(s) at {item['probe']}, none matching",))
+        return _fail(f"{_what(item)} at {probe}: {len(found)} time(s)", lines, found)
+    coarse = _too_coarse(probe, round(item["alive"]["every_s"] * NS_PER_S), view)
+    if coarse is not None:
+        return _fail(coarse)
+    missing = _not_alive(item, view)
+    if missing is not None:
+        return _fail(f"{probe}: not shown alive: {missing}")
+    return Verdict(True, None, (f"{len(events)} event(s) at {probe}, none matching",))
 
 
 JUDGES: Mapping[str, Callable[[Mapping[str, Any], View], Verdict]] = MappingProxyType(
