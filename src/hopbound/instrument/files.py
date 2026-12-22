@@ -7,7 +7,8 @@ header carrying ``schema``. Every file is validated against ``hopbound/schemas/<
 This module is the only place the YAML and JSON Schema libraries are called.
 
 A chain gets one check more, wherever it enters (its own file, or the copy a bundle carries): its
-hops must form paths that branch out only, or the ledger built on it would be wrong.
+hops must form paths that branch out only, or the ledger built on it would be wrong. So do probes,
+in the same two places: a timing class a probe declares (``args.timing``) must be a known one.
 """
 
 from __future__ import annotations
@@ -37,7 +38,17 @@ KINDS = (
     "ledger",
     "record",
     "contract",
+    "presence",
+    "presence-result",
+    "host",
 )
+# What the time of a probe's events means:
+#   event        stamped in place, at the event, on a clock nothing adjusts
+#   mapped       stamped in place on an adjustable clock, converted, with an error
+#   sampled      the event lies between two samples (t_lo, t_hi]; t is t_hi
+#   upper-bound  a read after the event: the event is no later than t
+#   order        the sequence only; t is the read time and claims nothing
+TIMING_CLASSES = ("event", "mapped", "sampled", "upper-bound", "order")
 LINE_KINDS = MappingProxyType({"events": ("header", "event"), "ledger": ("header", "row")})
 PREFIX = "hopbound/"
 VERSION = "v0"
@@ -102,6 +113,22 @@ def check(data: Any, kind: str, path: Path, part: str | None = None, where: str 
         error = errors[0]
         pointer = "/".join(str(p) for p in error.absolute_path) or "(top)"
         raise HopboundFileError(f"{path}{where}: {pointer}: {error.message}")
+
+
+def timing_problem(probe: Mapping[str, Any]) -> str | None:
+    """Why a probe's declared timing class cannot be used, or None (declaring none is allowed)."""
+    timing = probe.get("args", {}).get("timing")
+    if timing is None or timing in TIMING_CLASSES:
+        return None
+    return f"timing {timing!r} is not one of {', '.join(TIMING_CLASSES)}"
+
+
+def check_probes(probes: Mapping[str, Any], where: str) -> None:
+    """Refuse a probe that declares an unknown timing class."""
+    for probe in probes["probes"]:
+        problem = timing_problem(probe)
+        if problem is not None:
+            raise HopboundFileError(f"{where}: probe {probe['id']}: {problem}")
 
 
 def hop_id(hop: Mapping[str, Any]) -> str:
@@ -209,6 +236,9 @@ def load(path: Path, expect: str | None = None) -> Document:
     chain = data if kind == "chain" else data.get("chain") if kind == "bundle" else None
     if chain is not None:
         check_chain(chain, f"{path}: chain" if kind == "bundle" else str(path))
+    probes = data if kind == "probes" else data["probes"] if kind == "bundle" else None
+    if probes is not None:
+        check_probes(probes, f"{path}: probes" if kind == "bundle" else str(path))
     return Document(path, kind, data)
 
 

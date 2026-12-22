@@ -4,7 +4,8 @@
 
 The median is the lower median (``median_low``): an observed value in integer ns, never an
 average of two. A hop shared by several branches is counted once per item. Hops on an unaligned
-clock are summarised within that clock and labelled so.
+clock are summarised within that clock and labelled so. A chain whose items are not correlated yet
+has no hop figures, and the summary says so.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-from hopbound.instrument.decode import decode, ledger_of, load_bundle
+from hopbound.instrument.decode import decode, ledger_of, load_bundle, uncorrelated
 
 LOST_RULE = (
     "lost counts: a line that does not parse or validate counts 1; each id missing from a "
@@ -36,7 +37,8 @@ def summary(bundle_dir: Path) -> dict[str, Any]:
     for probe_id, entry in bundle["counts"].items():
         probes.setdefault(probe_id, entry)
     deltas: dict[tuple[str, str, str], dict[int | str, int]] = {}
-    for row in ledger_of(bundle_dir, bundle, decoded).rows:
+    refused = uncorrelated(bundle)
+    for row in () if refused else ledger_of(bundle_dir, bundle, decoded).rows:
         for hop in row["hops"]:
             clock = hop.get("clock") or hop.get("mapping", "")
             key = (hop["from"], hop["to"], clock + (" (unaligned)" if hop.get("unaligned") else ""))
@@ -58,6 +60,7 @@ def summary(bundle_dir: Path) -> dict[str, Any]:
         "reasons": calibration["reasons"],
         "probes": probes,
         "hops": hops,
+        "note": refused,
     }
 
 
@@ -69,6 +72,8 @@ def lines(result: dict[str, Any]) -> list[str]:
         out.append(
             f"{probe_id:20} {c['events']:7d} {c['lost']:9d}  {'yes' if c['silent'] else 'no'}"
         )
+    if result.get("note"):
+        return [*out, str(result["note"])]
     out.append(
         f"{'hop':38} {'clock':16} {'count':>6} {'min_ns':>11} {'median_low_ns':>14} {'max_ns':>11}"
     )

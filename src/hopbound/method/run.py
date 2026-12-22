@@ -29,7 +29,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hopbound.fixture.runner import ActionResult, Fixture, FixtureError, says_running
+from hopbound.fixture.pairing import with_live_pairs
+from hopbound.fixture.runner import (
+    ActionResult,
+    Fixture,
+    FixtureError,
+    revertible,
+    says_running,
+)
 from hopbound.instrument.capture import (
     Options,
     Seams,
@@ -131,11 +138,19 @@ def prepare(plan: Plan, out: Path, options: RunOptions) -> Context:
     if fixture is None:
         raise PlanError(f"{plan.profile}: no fixture.yaml; run needs the fixture")
     comply(plan.contracts, chain, (), plan.branch_of)  # refuses a span the chain does not have
-    injections = {(i["point"], i["kind"]) for i in fixture.spec.get("injections", [])}
+    injections = {(i["point"], i["kind"]): i for i in fixture.spec.get("injections", [])}
     for arm in plan.effective["arms"]:
         cause = arm.get("cause", NO_CAUSE)
-        if cause != NO_CAUSE and tuple(cause.split()[:2]) not in injections:
+        if cause == NO_CAUSE:
+            continue
+        declared = injections.get(tuple(cause.split()[:2]))
+        if declared is None:
             raise PlanError(f"{plan.path}: arm {arm['id']}: the fixture declares no '{cause}'")
+        if not revertible(declared):
+            raise PlanError(
+                f"{plan.path}: arm {arm['id']}: '{cause}' is declared not revertible, and a run "
+                "reverts every cause"
+            )
     identity = {
         "manifest_sha256": sha256_file(plan.path),
         "chain_sha256": sha256_file(plan.chain),
@@ -316,7 +331,7 @@ def take(ctx: Context, arm: Mapping[str, Any], place: Place, where: str) -> Take
             Options(
                 after=after,
                 running=running,
-                seams=ctx.options.seams,
+                seams=with_live_pairs(ctx.options.seams, ctx.fixture, target.probes, stage.act),
                 tags=plan.effective["provenance"],
             ),
         )

@@ -29,23 +29,38 @@ ARMED_AT_READ = "armed_at_read"  # fallback: armed on the trace directory, clock
 
 @dataclass(frozen=True)
 class Event:
-    """One boundary crossing (schemas: event model)."""
+    """One boundary crossing (schemas: event model). ``attrs`` is what else the source says of it;
+    it takes no part in comparing or hashing events."""
 
     boundary: str
     item: int | str
     t: int
     clock: str
     src: str
+    attrs: Mapping[str, Any] = field(default_factory=dict, compare=False, hash=False)
 
     def as_json(self) -> dict[str, Any]:
         """The event as an ``events.jsonl`` line."""
-        return {
+        line: dict[str, Any] = {
             "boundary": self.boundary,
             "item": self.item,
             "t": self.t,
             "clock": self.clock,
             "src": self.src,
         }
+        if self.attrs:
+            line["attrs"] = dict(self.attrs)
+        return line
+
+
+@dataclass(frozen=True)
+class Loss:
+    """Something an instrument lost, and between which two times of its own clock."""
+
+    reason: str
+    count: int
+    first: int
+    last: int
 
 
 def _is_int(value: object) -> bool:
@@ -53,7 +68,11 @@ def _is_int(value: object) -> bool:
 
 
 class Adapter(Protocol):
-    """Reads one raw file of one probe."""
+    """Reads one raw file of one probe.
+
+    An adapter may also offer: ``refused`` (why its file cannot be used at all), ``unusable`` (why
+    it says nothing yet, which is no fault), ``losses`` (the timed part of ``lost``) and
+    ``report`` (lines for a reader)."""
 
     lost: int
 

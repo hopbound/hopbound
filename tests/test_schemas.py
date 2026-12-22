@@ -173,6 +173,67 @@ EXAMPLES: dict[str, tuple[dict[str, Any], str, str]] = {
         ".yaml",
     ),
 }
+EXAMPLES["presence"] = (
+    {
+        "schema": "hopbound/presence/v0",
+        "checks": [
+            {
+                "id": "A1",
+                "capability": "lifecycle",
+                "steps": [{"action": "start"}, {"action": "status"}, {"action": "stop"}],
+                "expect": [{"kind": "status_reports", "up": ["one"]}],
+                "timeout_s": 60,
+            }
+        ],
+    },
+    "checks",
+    ".yaml",
+)
+EXAMPLES["presence-result"] = (
+    {
+        "schema": "hopbound/presence-result/v0",
+        "created": "2026-12-22T00:00:00Z",
+        "provenance": {"tags": ["virtual"]},
+        "identity": {
+            "presence_sha256": SHA,
+            "probes_sha256": SHA,
+            "chain_sha256": SHA,
+            "profile_sha256": SHA,
+            "profile_state": "clean",
+            "instrument": {"version": "0", "state": "clean"},
+        },
+        "target": {"name": "fake", "version": "0"},
+        "host": {"path": "host.json", "sha256": SHA},
+        "port": {"path": "port.yaml", "sha256": SHA},
+        "checks": [
+            {
+                "id": "A1",
+                "capability": "lifecycle",
+                "status": "pass",
+                "date": "2026-12-22",
+                "reasons": [],
+                "captures": [],
+                "items": [],
+            }
+        ],
+    },
+    "host",
+    ".json",
+)
+EXAMPLES["host"] = (
+    {
+        "schema": "hopbound/host/v0",
+        "created": "2026-12-22T00:00:00Z",
+        "kernel": "6.0.0",
+        "boot_id": None,
+        "config": {"path": "/boot/config", "readable": False, "options": {}},
+        "tracefs": {"path": "/sys/kernel/tracing", "readable": False},
+        "binaries": [{"name": "x", "found": False, "reason": "not found"}],
+        "load": {"loadavg": [0.0, 0.0, 0.0], "virtual_machines": []},
+    },
+    "binaries",
+    ".json",
+)
 LINE_EXAMPLES: dict[str, tuple[dict[str, Any], dict[str, Any], str]] = {
     "events": (
         {"schema": "hopbound/events/v0"},
@@ -213,7 +274,7 @@ def write_lines(path: Path, header: dict[str, Any], *lines: dict[str, Any]) -> P
 
 def test_every_kind_has_a_schema_and_an_example() -> None:
     assert set(EXAMPLES) | set(LINE_EXAMPLES) == set(KINDS)
-    assert len(KINDS) == 11
+    assert len(KINDS) == 14
 
 
 @pytest.mark.parametrize("kind", sorted(EXAMPLES))
@@ -292,6 +353,111 @@ def test_record_must_carry_virtual(tmp_path: Path) -> None:
         load(write(tmp_path / "r.json", dict(record, provenance={"tags": ["target"]})))
     with pytest.raises(HopboundFileError, match="provenance/tags"):
         load(write(tmp_path / "e.json", dict(record, provenance={"tags": []})))
+
+
+REACH = {"what": "stimulus", "how": "a tool", "kind": "control"}
+INJECTION = {"point": "p", "kind": "k"}
+
+
+def _fixture(**injection: Any) -> dict[str, Any]:
+    return dict(EXAMPLES["fixture"][0], injections=[{**INJECTION, **injection}])
+
+
+@pytest.mark.parametrize(
+    ("kind", "good", "bad"),
+    [
+        ("fixture", _fixture(revertible=False), _fixture(revertible="no")),
+        ("fixture", _fixture(once_per_run=True), _fixture(once_per_run=1)),
+        (
+            "fixture",
+            {"schema": "hopbound/fixture/v0", "actions": {"pair": {"script": "scripts/pair"}}},
+            {"schema": "hopbound/fixture/v0", "actions": {"pears": {"script": "scripts/pair"}}},
+        ),
+        ("port", dict(PORT, reach=[REACH]), dict(PORT, reach=[dict(REACH, kind="maybe")])),
+        (
+            "port",
+            dict(PORT, reach=[dict(REACH, kind="absent", reason="not built")]),
+            dict(PORT, reach=[dict(REACH, kind="absent")]),
+        ),
+        (
+            "host",
+            EXAMPLES["host"][0],
+            dict(EXAMPLES["host"][0], binaries=[{"name": "x", "found": True}]),
+        ),
+        (
+            "presence-result",
+            EXAMPLES["presence-result"][0],
+            dict(EXAMPLES["presence-result"][0], provenance={"tags": ["probe"]}),
+        ),
+    ],
+)
+def test_each_new_field_has_an_accept_and_a_refuse(
+    kind: str, good: dict[str, Any], bad: dict[str, Any], tmp_path: Path
+) -> None:
+    assert load(write(tmp_path / "good.json", good)).kind == kind
+    with pytest.raises(HopboundFileError, match=r"bad\.json"):
+        load(write(tmp_path / "bad.json", bad))
+
+
+def _expecting(item: dict[str, Any]) -> dict[str, Any]:
+    data = copy.deepcopy(EXAMPLES["presence"][0])
+    data["checks"][0]["expect"] = [item]
+    return data
+
+
+AFTER = {"step": "start"}
+EXPECTS: list[tuple[dict[str, Any], str]] = [
+    ({"kind": "status_reports", "up": ["x"]}, "up"),
+    ({"kind": "steps_seen", "probe": "p", "boundary": "b"}, "boundary"),
+    (
+        {"kind": "match_within", "probe": "p", "pattern": "x", "after": AFTER, "within_s": 1},
+        "pattern",
+    ),
+    (
+        {
+            "kind": "display_shows",
+            "probe": "p",
+            "region": "r",
+            "state": "on",
+            "after": {"step": "start", "signal": "s", "value": 1},
+            "within_s": 1,
+        },
+        "region",
+    ),
+    ({"kind": "no_match", "probe": "p", "pattern": "x"}, "pattern"),
+]
+
+
+@pytest.mark.parametrize(("item", "field"), EXPECTS)
+def test_each_expect_kind_is_accepted_and_refused_without_a_field(
+    item: dict[str, Any], field: str, tmp_path: Path
+) -> None:
+    load(write(tmp_path / "good.yaml", _expecting(item)))
+    without = {k: v for k, v in item.items() if k != field}
+    with pytest.raises(HopboundFileError, match="expect"):
+        load(write(tmp_path / "bad.yaml", _expecting(without)))
+
+
+@pytest.mark.parametrize("timing", ["event", "mapped", "sampled", "upper-bound", "order", None])
+def test_a_known_timing_class_is_accepted(timing: str | None, tmp_path: Path) -> None:
+    probes = copy.deepcopy(PROBES)
+    if timing is not None:
+        probes["probes"][0]["args"]["timing"] = timing
+    path = write(tmp_path / "p.yaml", probes)
+    assert main(["validate", str(path)]) == 0
+
+
+@pytest.mark.parametrize("timing", ["exact", "", 1, ["event"]])
+def test_an_unknown_timing_class_is_refused_naming_the_probe(
+    timing: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    probes = copy.deepcopy(PROBES)
+    probes["probes"][0]["args"]["timing"] = timing
+    assert main(["validate", str(write(tmp_path / "p.yaml", probes))]) == 1
+    assert "probe p-source: timing" in capsys.readouterr().err
+    bundle = dict(EXAMPLES["bundle"][0], probes=probes)
+    with pytest.raises(HopboundFileError, match="probes: probe p-source: timing"):
+        load(write(tmp_path / "b.json", bundle))
 
 
 def test_cli_validate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

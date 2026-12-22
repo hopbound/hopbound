@@ -1,0 +1,379 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hopbound:presence-result:v0",
+  "title": "hopbound/presence-result/v0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "hopbound/presence-result/v0"
+    },
+    "created": {
+      "type": "string"
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "tags": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "virtual",
+              "target",
+              "self-test",
+              "quick",
+              "probe"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "contains": {
+            "const": "virtual"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tags"
+      ]
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "presence_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "probes_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "chain_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "profile_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "profile_state": {
+          "enum": [
+            "clean",
+            "uncommitted",
+            "not under version control"
+          ]
+        },
+        "profile_uncommitted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instrument": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "state"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "presence_sha256",
+        "probes_sha256",
+        "chain_sha256",
+        "profile_sha256",
+        "profile_state",
+        "instrument"
+      ]
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "host": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
+    "port": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "capability": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "blocked-external"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "captures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "bundle": {
+                  "type": "string"
+                },
+                "bundle_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "calibration": {
+                  "type": "object",
+                  "properties": {
+                    "verdict": {
+                      "enum": [
+                        "ok",
+                        "degraded",
+                        "fail"
+                      ]
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "verdict",
+                    "reasons"
+                  ]
+                },
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string"
+                      },
+                      "args": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                      },
+                      "start_ns": {
+                        "type": "integer"
+                      },
+                      "end_ns": {
+                        "type": "integer"
+                      },
+                      "ok": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "action",
+                      "args",
+                      "start_ns",
+                      "end_ns",
+                      "ok"
+                    ]
+                  }
+                },
+                "report": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "bundle",
+                "bundle_sha256",
+                "calibration",
+                "actions",
+                "report"
+              ]
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "status_reports",
+                    "steps_seen",
+                    "match_within",
+                    "display_shows",
+                    "no_match"
+                  ]
+                },
+                "cycle": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "passed": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "probe": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                      },
+                      "boundary": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                      },
+                      "src": {
+                        "type": "string"
+                      },
+                      "t": {
+                        "type": "integer"
+                      },
+                      "clock": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "probe",
+                      "boundary",
+                      "src",
+                      "t",
+                      "clock"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "cycle",
+                "passed",
+                "reason",
+                "evidence",
+                "events"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "capability",
+          "status",
+          "date",
+          "reasons",
+          "captures",
+          "items"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "created",
+    "provenance",
+    "identity",
+    "target",
+    "host",
+    "port",
+    "checks"
+  ]
+}

@@ -40,7 +40,8 @@
           "inject",
           "revert",
           "apply",
-          "collect"
+          "collect",
+          "pair"
         ]
       }
     },
@@ -131,6 +132,12 @@
               "part",
               "counter"
             ]
+          },
+          "revertible": {
+            "type": "boolean"
+          },
+          "once_per_run": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,

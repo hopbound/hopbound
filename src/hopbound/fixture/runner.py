@@ -62,6 +62,11 @@ def says_running(status: Mapping[str, Any]) -> bool | str | None:
     return f"the fixture's status reports running: {json.dumps(running)}, neither true nor false"
 
 
+def revertible(injection: Mapping[str, Any]) -> bool:
+    """Whether ``revert`` can undo a declared injection (the default)."""
+    return bool(injection.get("revertible", True))
+
+
 @dataclass(frozen=True)
 class Fixture:
     """The fixture of one integration profile."""

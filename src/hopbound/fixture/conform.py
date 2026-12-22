@@ -7,7 +7,8 @@ Fixture items: ``describe`` validates; every declared verb exists and returns JS
 ``start``/``status``/``stop`` are idempotent (twice each); ``inject``/``revert`` and
 ``apply``/``revert`` round-trip, judged on the effect: the counter the injection declares rises
 over a probe window under the cause, and does not after ``revert`` or under the control. The
-state ``status`` reads back is recorded, not judged: whoever set a value also reads it back.
+state ``status`` reads back is recorded, not judged: whoever set a value also reads it back. An
+injection declared not revertible has no round trip: it is skipped, and a line says so.
 Every declared load level runs; ``collect`` checksums match the bundle's ``raw``; after
 ``stimulate``, every boundary with ``observed: true`` has events.
 
@@ -28,9 +29,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hopbound.fixture.runner import ActionResult, Fixture, FixtureError, says_running
+from hopbound.fixture.pairing import with_live_pairs
+from hopbound.fixture.runner import (
+    ActionResult,
+    Fixture,
+    FixtureError,
+    revertible,
+    says_running,
+)
 from hopbound.instrument import conformance
-from hopbound.instrument.capture import Options, Target, capture
+from hopbound.instrument.capture import Options, Seams, Target, capture
 from hopbound.instrument.files import HopboundFileError, check, dump_json, load
 
 CONFORM_WINDOW_S = 3.0
@@ -186,12 +194,22 @@ def _probe(session: Session, effect: Mapping[str, str]) -> dict[str, Any]:
     return {"moved": _counter(status, effect) - before, "state": status.get("state")}
 
 
+def _not_revertible(point: Mapping[str, Any]) -> str:
+    once = ", once per run" if point.get("once_per_run") else ""
+    return f"{point['point']} {point['kind']}: skipped round trip: declared not revertible{once}"
+
+
 def _inject_revert(session: Session) -> tuple[bool, dict[str, Any]]:
     """The cause shows in its counter while injected, and no longer after ``revert``."""
     _offered(session, "injections", ("inject", "revert"))
+    declared = session.fixture.spec.get("injections", [])
+    lines = [_not_revertible(i) for i in declared if not revertible(i)]
+    points = [i for i in declared if revertible(i)]
+    if not points:
+        raise NotOffered("; ".join(lines))
     trips = []
     session.act("start")
-    for point in session.fixture.spec.get("injections", []):
+    for point in points:
         spot, effect = (point["point"], point["kind"]), point.get("effect")
         trip: dict[str, Any] = {"action": ["inject", *spot], "effect": effect, "observed": False}
         trips.append(trip)
@@ -206,14 +224,16 @@ def _inject_revert(session: Session) -> tuple[bool, dict[str, Any]]:
         moved = _shows(trip["during"], effect) and not _shows(trip["after"], effect)
         trip["observed"] = did and undid and moved
     session.act("stop")
-    return bool(trips) and all(t["observed"] for t in trips), {"round_trips": trips}
+    detail: dict[str, Any] = {"round_trips": trips, **({"lines": lines} if lines else {})}
+    return all(t["observed"] for t in trips), detail
 
 
 def _apply_revert(session: Session) -> tuple[bool, dict[str, Any]]:
     """A control is judged with a cause active, the one injected at the control's component (else
     the first declared): applied, it stops the cause's counter; reverted, the counter moves."""
     _offered(session, "controls", ("apply", "revert"))
-    injections = [i for i in session.fixture.spec.get("injections", []) if "effect" in i]
+    declared = session.fixture.spec.get("injections", [])
+    injections = [i for i in declared if "effect" in i and revertible(i)]
     if not injections:
         return False, {"error": "no injection with a declared effect to judge a control by"}
     trips = []
@@ -282,6 +302,7 @@ def _bundle(session: Session) -> Path:
             during=lambda: _record(session.act("stimulate")) if stimulate else [],
             after=lambda: _record(session.act("stop")),
             running=lambda: says_running(session.act("status").data),
+            seams=with_live_pairs(Seams(), session.fixture, probes, session.act),
         )
         capture(Target(probes, chain, session.run_dir), CONFORM_WINDOW_S, out, options)
     except (HopboundFileError, FixtureError) as exc:
@@ -298,7 +319,7 @@ def _collect(session: Session) -> tuple[bool, dict[str, Any]]:
     bundle = _bundle(session)
     files = session.act("collect").data.get("files", [])
     probes = load(session.fixture.profile_dir / "probes.yaml", expect="probes").data["probes"]
-    by_file = {p.get("args", {}).get("file"): p["id"] for p in probes}
+    by_file = {p["args"]["file"]: p["id"] for p in probes if "file" in p.get("args", {})}
     compared = []
     for entry in files:
         probe = by_file.get(entry["path"])

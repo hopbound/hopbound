@@ -115,6 +115,51 @@
           "line"
         ]
       }
+    },
+    "reach": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "what": {
+            "type": "string",
+            "minLength": 1
+          },
+          "how": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "control",
+              "test-point",
+              "absent"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "what",
+          "how",
+          "kind"
+        ],
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "absent"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
     }
   },
   "additionalProperties": false,

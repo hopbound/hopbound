@@ -13,14 +13,17 @@ from pathlib import Path
 from typing import Any
 
 from hopbound.fixture.conform import conform_profile, passed, write_results
+from hopbound.fixture.pairing import with_live_pairs
 from hopbound.fixture.runner import ActionResult, Fixture, FixtureError, says_running
 from hopbound.instrument import comply, stat
-from hopbound.instrument.capture import Options, Target, capture, finalized_by_stop
-from hopbound.instrument.decode import write_outputs
+from hopbound.instrument.capture import Options, Seams, Target, capture, finalized_by_stop
+from hopbound.instrument.decode import decode, load_bundle, uncorrelated, write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
+from hopbound.instrument.host import read_host, write_host
 from hopbound.method.loop import VERIFIED, loop, selftest
 from hopbound.method.identity import content_sha256
 from hopbound.method.plan import load_plan, profile_sha256
+from hopbound.method.presence import RESULT, PresenceOptions, presence
 from hopbound.method.run import RunOptions, run
 
 Handler = Callable[[argparse.Namespace], int]
@@ -75,6 +78,8 @@ def _conform(args: argparse.Namespace) -> int:
     for result in results:
         reason = f"  ({result.detail['reason']})" if result.skipped else ""
         print(f"{result.layer:10} {result.item:34} {result.result.upper()}{reason}")
+        for line in result.detail.get("lines", ()):
+            print(f"{'':10} {line}")
     ok = passed(results)
     print(f"conform {profile}: {'PASS' if ok else 'FAIL'} ({out})")
     return 0 if ok else 1
@@ -101,6 +106,29 @@ def _actions(result: ActionResult) -> list[dict[str, Any]]:
     if not result.ok:
         raise FixtureError(f"{result.verb} {' '.join(result.args)}: {result.data}")
     return [{"verb": result.verb, "args": list(result.args), "status": str(result.data["status"])}]
+
+
+def _live_seams(fixture: Fixture | None, probes: dict[str, Any], run_dir: Path | None) -> Seams:
+    """The host's readers, pairing clocks through the fixture when it can."""
+    if fixture is None or run_dir is None:
+        return Seams()
+    return with_live_pairs(
+        Seams(), fixture, probes, lambda verb, *given: fixture.run(verb, given, run_dir)
+    )
+
+
+def _print_probes(out: Path, bundle: dict[str, Any]) -> None:
+    """Counts per probe, then what each adapter reports."""
+    for probe_id, counts in bundle["counts"].items():
+        print(
+            f"{probe_id}: events {counts['events']}, lost {counts['lost']}, "
+            f"silent {counts['silent']}"
+        )
+    if bundle["chain"] is None:
+        return
+    for probe_id, report in sorted(decode(out, bundle).reports.items()):
+        for line in report:
+            print(f"{probe_id}: {line}")
 
 
 def _capture(args: argparse.Namespace) -> int:
@@ -165,18 +193,14 @@ def _capture(args: argparse.Namespace) -> int:
         return says_running(result.data)
 
     out = Path(args.out)
-    options = Options(during, after, running)
+    options = Options(during, after, running, _live_seams(fixture, probes, run_dir))
     bundle = capture(Target(probes, chain, run_dir), args.window, out, options)
     calibration = bundle["calibration"]
     print(
         f"calibration: {calibration['verdict']}"
         + "".join(f"\n  {r}" for r in calibration["reasons"])
     )
-    for probe_id, counts in bundle["counts"].items():
-        print(
-            f"{probe_id}: events {counts['events']}, lost {counts['lost']}, "
-            f"silent {counts['silent']}"
-        )
+    _print_probes(out, bundle)
     print(f"bundle: {out}")
     return 0
 
@@ -188,6 +212,9 @@ def _stat(args: argparse.Namespace) -> int:
 
 
 def _ledger(args: argparse.Namespace) -> int:
+    refused = uncorrelated(load_bundle(Path(args.bundle)))
+    if refused is not None:
+        raise HopboundFileError(f"{args.bundle}: {refused}")
     outputs = write_outputs(Path(args.bundle))
     print(f"ledger: {outputs.ledger}\nevents: {outputs.events}\nclocks: {outputs.clocks}")
     return 0
@@ -273,6 +300,64 @@ def _selftest(args: argparse.Namespace) -> int:
     return 0 if record["verification"]["outcome"] == VERIFIED else 1
 
 
+def _host(args: argparse.Namespace) -> int:
+    document = read_host(args.binary, search=[Path(d) for d in args.search])
+    path = write_host(document, Path(args.out))
+    for binary in document["binaries"]:
+        found = binary.get("build_id") or "no build id" if binary["found"] else binary["reason"]
+        print(f"{binary['name']}: {found}")
+    print(f"host: {path}")
+    return 0
+
+
+NS_PER_S = 1_000_000_000
+
+
+def _presence(args: argparse.Namespace) -> int:
+    """Exit 0 only when every check passes."""
+    out = fresh_dir(Path(args.out) if args.out else default_run_dir("presence", args.runs_dir))
+    options = PresenceOptions(uncommitted=args.uncommitted)
+    result = presence(Path(args.profile), out, args.check, options)
+    for one in result["checks"]:
+        print(f"{one['id']}: {one['status'].upper()}  {one['capability']}")
+        for reason in one["reasons"]:
+            print(f"  {reason}")
+        for number, taken in enumerate(one["captures"], 1):
+            actions = taken["actions"]
+            took = (actions[-1]["end_ns"] - actions[0]["start_ns"]) / NS_PER_S
+            print(
+                f"  cycle {number}: {took:.1f} s from start to stop (operational, not a result); "
+                f"calibration {taken['calibration']['verdict']}"
+            )
+    print(f"presence: {out / RESULT} (tags: {', '.join(result['provenance']['tags'])})")
+    return 0 if all(c["status"] == "pass" for c in result["checks"]) else 1
+
+
+def _presence_verbs(
+    verbs: argparse._SubParsersAction[argparse.ArgumentParser], handlers: dict[str, Handler]
+) -> None:
+    """``host`` and ``presence``."""
+    host = verbs.add_parser(
+        "host", help="read what this host lets an instrument do: kernel, tracefs, binaries"
+    )
+    host.add_argument("binary", nargs="*", help="programs to identify (default: a declared list)")
+    host.add_argument("--out", default="host.json", help="the file to write (default: host.json)")
+    host.add_argument(
+        "--search", action="append", default=[], metavar="DIR", help="look here too, after PATH"
+    )
+    handlers["host"] = _host
+
+    present = verbs.add_parser(
+        "presence", help="check that the target offers what the profile says; exit 0 if all pass"
+    )
+    present.add_argument("profile")
+    present.add_argument("--check", help="run this check only")
+    present.add_argument("--out", help="run directory (created; refused if not empty)")
+    present.add_argument("--runs-dir", help=RUNS_HELP)
+    present.add_argument("--uncommitted", action="store_true", help=UNCOMMITTED_HELP)
+    handlers["presence"] = _presence
+
+
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     """Return the parser and the handler for each verb."""
     parser = argparse.ArgumentParser(prog="hopbound", description="Per-hop timing evidence.")
@@ -356,6 +441,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     validate.add_argument("file")
     handlers["validate"] = _validate
 
+    _presence_verbs(verbs, handlers)
     conform = verbs.add_parser(
         "conform", help="run the conformance check on an integration profile"
     )

@@ -12,6 +12,9 @@ The window: on a mapped clock an event is tested on its mapped time; one outside
 mapping's pairs is counted ``out_of_span``. On an unaligned clock the window is that clock's own
 pairing stamps: after the last pre ``t_other``, before the first post ``t_other``. A clock with no
 pairs has its events dropped and counted ``no_pairs``.
+
+Loss: an adapter may say when a loss happened (``losses``, on its event clock); one that lies wholly
+outside the window is not the window's and is not counted. Loss without a time always counts.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hopbound.instrument.adapters import ADAPTERS, Event, make_adapter
+from hopbound.instrument.adapters import ADAPTERS, Adapter, Event, make_adapter
 from hopbound.instrument.clocks import (
     Calibrated,
     ClockError,
@@ -67,6 +70,9 @@ class Decoded:
     calibrated: Mapping[str, Calibrated]
     no_pairs: tuple[str, ...] = ()
     refused: Mapping[str, str] = field(default_factory=dict)  # probe -> why its file is refused
+    unusable: Mapping[str, str] = field(default_factory=dict)  # probe -> why it says nothing yet
+    by_probe: Mapping[str, tuple[Event, ...]] = field(default_factory=dict)
+    reports: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # what to tell a reader
 
 
 def sha256_file(path: Path) -> str:
@@ -179,6 +185,17 @@ class _Window:
             return "no_pairs"
         return "in" if bounds[0] < event.t < bounds[1] else "out"
 
+    def excludes(self, clock: str, first: int, last: int) -> bool:
+        """Whether a span of ``clock`` lies wholly before or wholly after the window. Unknown (no
+        mapping, or outside its span) is no."""
+        clock_map = self.maps.get(clock)
+        if clock_map is None or not clock_map.aligned:
+            return False
+        try:
+            return clock_map.map(last) < self.start or clock_map.map(first) > self.end
+        except ClockError:
+            return False
+
 
 def _first_only(events: list[Event]) -> tuple[list[Event], int]:
     """Keep the first crossing of each (item, boundary); each repeat is counted lost."""
@@ -205,6 +222,15 @@ def _gaps(events: list[Event]) -> int:
     return missing
 
 
+def _outside(adapter: Adapter, clock: str, window: _Window) -> int:
+    """How much of an adapter's loss happened wholly outside the window."""
+    return sum(
+        loss.count
+        for loss in getattr(adapter, "losses", ())
+        if window.excludes(clock, loss.first, loss.last)
+    )
+
+
 def floor_resolution(bundle: Mapping[str, Any]) -> int:
     """The reference clock's resolution, as the floor recorded it."""
     return int(bundle["calibration"]["floor"]["getres_ns"])
@@ -228,6 +254,9 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
     counts: dict[str, Counts] = {}
     no_pairs: set[str] = set()
     refused: dict[str, str] = {}
+    unusable: dict[str, str] = {}
+    by_probe: dict[str, tuple[Event, ...]] = {}
+    reports: dict[str, tuple[str, ...]] = {}
     for probe in probes["probes"]:
         if probe["source"] not in ADAPTERS or probe["id"] not in raws:
             continue
@@ -238,13 +267,23 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         why = getattr(adapter, "refused", None)
         if why is not None:
             refused[probe["id"]] = why
+        why = getattr(adapter, "unusable", None)
+        if why is not None:
+            unusable[probe["id"]] = why
+        reports[probe["id"]] = tuple(getattr(adapter, "report", ()))
         no_pairs.update(e.clock for e in placed["no_pairs"])
         kept, repeats = _first_only(placed["in"])
-        lost = adapter.lost + repeats + (_gaps(kept) if in_band else 0)
+        lost = (
+            adapter.lost
+            - _outside(adapter, clocks[probe["id"]], window)
+            + repeats
+            + (_gaps(kept) if in_band else 0)
+        )
         counts[probe["id"]] = Counts(
             len(kept), lost, len(placed["out_of_span"]), len(placed["no_pairs"])
         )
         events.extend(kept)
+        by_probe[probe["id"]] = tuple(kept)
     return Decoded(
         probes["reference_clock"],
         tuple(events),
@@ -253,7 +292,21 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         calibrated,
         tuple(sorted(no_pairs)),
         refused,
+        unusable,
+        by_probe,
+        {p: lines for p, lines in reports.items() if lines},
     )
+
+
+UNCORRELATED = "none-yet"  # correlation.decoder of a chain whose items are not yet correlated
+
+
+def uncorrelated(bundle: Mapping[str, Any]) -> str | None:
+    """Why no ledger is made of a bundle whose chain says its items are not correlated yet."""
+    chain = bundle["chain"]
+    if chain is None or chain["correlation"].get("decoder") != UNCORRELATED:
+        return None
+    return f"items are not yet correlated (correlation.decoder: {UNCORRELATED}); no hop is timed"
 
 
 def load_bundle(bundle_dir: Path) -> dict[str, Any]:

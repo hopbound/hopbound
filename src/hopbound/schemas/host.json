@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hopbound:host:v0",
+  "title": "hopbound/host/v0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "hopbound/host/v0"
+    },
+    "created": {
+      "type": "string"
+    },
+    "kernel": {
+      "type": "string"
+    },
+    "boot_id": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "readable": {
+          "type": "boolean"
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "readable",
+        "options"
+      ]
+    },
+    "tracefs": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "readable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "readable"
+      ]
+    },
+    "binaries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "build_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]+$"
+              }
+            ]
+          },
+          "symbols": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "found"
+        ],
+        "if": {
+          "properties": {
+            "found": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "path",
+            "sha256",
+            "build_id",
+            "symbols"
+          ]
+        },
+        "else": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
+    },
+    "load": {
+      "type": "object",
+      "properties": {
+        "loadavg": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "virtual_machines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "cpus": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "memory": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "cpus",
+              "memory"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "loadavg",
+        "virtual_machines"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "created",
+    "kernel",
+    "boot_id",
+    "config",
+    "tracefs",
+    "binaries",
+    "load"
+  ]
+}

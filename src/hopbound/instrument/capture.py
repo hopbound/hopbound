@@ -3,7 +3,8 @@
 """``capture``: the calibration bracket around one window, and the bundle it leaves.
 
 Order: before the window (floor and environment, clock pairing, probes armed), the window,
-after it (clock pairing, counts, environment). ``capture`` starts nothing by itself; fixture
+right after it clock pairing, while the target is still up, then the ``after`` hook, the
+environment and the counts. ``capture`` starts nothing by itself; fixture
 actions that belong inside the window (stimulus, load) come in through ``Options``. Raw files
 are copied whole after the window; decoding keeps only events inside it. The bundle's files are
 made read-only.
@@ -17,11 +18,16 @@ armed, and the fallback and its reason are calibration reasons (verdict at best 
 A target that stopped running is not measured. When ``Options.running`` can tell, it is asked
 right before the window (not running: refused) and right after it, before ``after`` (not running:
 verdict ``fail``). An answer that is neither yes nor no counts as not running, with what is wrong
-as the reason. When asking after the window fails, ``after`` still runs before the error is raised.
+as the reason. When asking or pairing after the window fails, ``after`` still runs before the error
+is raised.
+
+The window is marked on the profile's reference clock: ``host-mono`` (CLOCK_MONOTONIC) or
+``host-raw`` (CLOCK_MONOTONIC_RAW, which time discipline does not adjust).
 
 Clock pairs: a non-reference clock is paired through a probe of source ``pairs`` in a domain on
 that clock. The pairs obtained before and after the window are written into ``raw/`` (one JSON
-object per line: phase, t_ref_send, t_other, t_ref_recv), so every decode refits them exactly.
+object per line: phase, t_ref_send, t_other, t_ref_recv), so every decode refits them exactly. A
+pairing that fails (``PairingFailed``) leaves its clock unaligned, with the reason.
 
 Seams for tests: the floor reader, environment reader, pair source, arm check and reference
 clock reader are parameters.
@@ -51,7 +57,7 @@ from hopbound.instrument.decode import (
     resolution,
     sha256_file,
 )
-from hopbound.instrument.files import HopboundFileError, check, dump_json
+from hopbound.instrument.files import HopboundFileError, check, dump_json, timing_problem
 
 FLOOR_READS = 10_000
 THERMAL_LIMIT_MILLI_C = 10_000  # 10 degC, declared threshold, not tuned
@@ -59,7 +65,9 @@ READ_ONLY = 0o444
 NS_PER_S = 1_000_000_000
 DEFAULT_TAGS = ("virtual",)
 STOPPED = "the target was not running at the end of the window"
-REFERENCE_CLOCKS = MappingProxyType({"host-mono": time.CLOCK_MONOTONIC})
+REFERENCE_CLOCKS = MappingProxyType(
+    {"host-mono": time.CLOCK_MONOTONIC, "host-raw": time.CLOCK_MONOTONIC_RAW}
+)
 
 EnvReader = Callable[[], dict[str, Any]]
 FloorReader = Callable[[str], dict[str, Any]]
@@ -72,16 +80,26 @@ class CaptureRefused(HopboundFileError):
     """The window was not opened (or the inputs are refused)."""
 
 
-def now_ns() -> int:
-    """The host reference clock (CLOCK_MONOTONIC), integer ns."""
-    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+class PairingFailed(Exception):
+    """Clock pairing that gave no pairs; the message is the reason the clock stays unaligned."""
+
+
+def _clock_id(clock: str) -> int:
+    clock_id = REFERENCE_CLOCKS.get(clock)
+    if clock_id is None:
+        raise CaptureRefused(f"no floor reader for reference clock '{clock}'")
+    return clock_id
+
+
+def reference_reader(clock: str) -> Callable[[], int]:
+    """Reads a profile's reference clock, integer ns."""
+    clock_id = _clock_id(clock)
+    return lambda: time.clock_gettime_ns(clock_id)
 
 
 def read_floor(clock: str) -> dict[str, Any]:
     """The software floor of the reference clock: resolution, smallest step, median read cost."""
-    clock_id = REFERENCE_CLOCKS.get(clock)
-    if clock_id is None:
-        raise CaptureRefused(f"no floor reader for reference clock '{clock}'")
+    clock_id = _clock_id(clock)
     reads = [time.clock_gettime_ns(clock_id) for _ in range(FLOOR_READS)]
     steps = [b - a for a, b in zip(reads, reads[1:], strict=False)]
     nonzero = [s for s in steps if s > 0]
@@ -145,7 +163,7 @@ def probe_path(probe: Mapping[str, Any], run_dir: Path | None) -> Path | None:
 def arm_check(probe: Mapping[str, Any], path: Path | None) -> str:
     """Probe armed: the source of a probe is active (per adapter)."""
     checker = ARM_CHECKS.get(probe["source"])
-    if checker is None or path is None:
+    if checker is None or path is None or timing_problem(probe) is not None:
         return "not_armed"
     return checker(path, probe)
 
@@ -156,6 +174,9 @@ def finalized_by_stop(probes: Mapping[str, Any]) -> bool:
 
 
 def _arm_reason(probe: Mapping[str, Any], path: Path | None) -> str:
+    problem = timing_problem(probe)
+    if problem is not None:
+        return f" ({problem})"
     explain = ARM_REASONS.get(probe["source"])
     return f" ({explain(path, probe)})" if explain is not None and path is not None else ""
 
@@ -182,6 +203,7 @@ class Observation:
     tags: Sequence[str] = DEFAULT_TAGS
     created: str | None = None
     stopped: str | None = None  # why the target does not count as running after the window
+    unpaired: dict[str, str] = field(default_factory=dict)  # pairs probe -> why pairing failed
 
 
 VERDICT_FIELDS = ("boot_id", "kernel", "governor", "smt")
@@ -318,13 +340,14 @@ def assemble(
             res_ref=res_ref,
             res_other=resolution(probes, clock),
         )
+        why = obs.unpaired.get(probe_id)
         mappings.append(
             {
                 "clock": clock,
                 "pre": cal.pre.entry(),
                 "post": cal.post.entry(),
                 "agree": cal.agree,
-                "reason": cal.reason,
+                "reason": f"{cal.reason} ({why})" if why is not None else cal.reason,
             }
         )
     no_pairs: list[str] = []
@@ -396,13 +419,13 @@ def assemble(
 
 @dataclass
 class Seams:
-    """Injected readers (defaults read the host)."""
+    """Injected readers (defaults read the host). ``clock`` None: the profile's reference clock."""
 
     floor: FloorReader = read_floor
     environment: EnvReader = read_environment
     pairs: PairSource = pair_source
     arm: ArmCheck = arm_check
-    clock: Callable[[], int] = now_ns
+    clock: Callable[[], int] | None = None
     sleep: Callable[[float], None] = time.sleep
 
 
@@ -434,11 +457,35 @@ def _down(answer: bool | str | None, words: str) -> str | None:
     return words if answer is False else None
 
 
-def _end(options: Options) -> tuple[str | None, list[dict[str, Any]]]:
-    """Right after the window: ask whether the target still runs, then the ``after`` hook, which
-    runs even when asking fails; that first error is then the one raised."""
+@dataclass
+class _Pairing:
+    """Pairs every paired clock, phase by phase; a pairing that fails is kept as the reason."""
+
+    source: PairSource
+    probes: Sequence[Mapping[str, Any]]
+    paths: Mapping[str, Path | None]
+    pairs: dict[str, dict[str, list[Pair]]] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
+
+    def phase(self, name: str) -> None:
+        """Pair every clock once."""
+        for probe in self.probes:
+            probe_id = probe["id"]
+            try:
+                found = self.source(probe, self.paths[probe_id], name)
+            except PairingFailed as exc:
+                found = []
+                self.failed.setdefault(probe_id, f"{name}: {exc}")
+            self.pairs.setdefault(probe_id, {})[name] = found
+
+
+def _end(options: Options, pairing: _Pairing) -> tuple[str | None, list[dict[str, Any]]]:
+    """Right after the window: ask whether the target still runs, pair the clocks while it is up,
+    then the ``after`` hook, which runs even when one of these fails; that first error is then the
+    one raised."""
     try:
         stopped = _down(options.running(), STOPPED)
+        pairing.phase("post")
     except BaseException:
         if options.after:
             with contextlib.suppress(Exception):
@@ -471,7 +518,8 @@ def capture(
     # before the window: floor, environment, clock pairing, probes armed
     floor = seams.floor(reference)
     env_pre = seams.environment()
-    pairs = {p["id"]: {"pre": seams.pairs(p, paths[p["id"]], "pre")} for p in pair_probes}
+    pairing = _Pairing(seams.pairs, pair_probes, paths)
+    pairing.phase("pre")
     armed: dict[str, str] = {}
     for probe in probes["probes"]:
         if probe["source"] == PAIRS_SOURCE:
@@ -492,22 +540,22 @@ def capture(
     if down:
         raise CaptureRefused(f"{down}; window not opened")
     # the window
-    start = seams.clock()
+    clock = seams.clock or reference_reader(reference)
+    start = clock()
     actions = options.during() if options.during else []
-    remaining = window_s - (seams.clock() - start) / NS_PER_S
+    remaining = window_s - (clock() - start) / NS_PER_S
     if remaining > 0:
         seams.sleep(remaining)
-    end = seams.clock()
-    stopped, undone = _end(options)
+    end = clock()
+    stopped, undone = _end(options, pairing)
     actions += undone
-    # after the window: clock pairing, environment (counts come from decoding the copied files)
-    for probe in pair_probes:
-        pairs[probe["id"]]["post"] = seams.pairs(probe, paths[probe["id"]], "post")
+    # after the window: environment (counts come from decoding the copied files)
     env_post = seams.environment()
     out.mkdir(parents=True, exist_ok=True)
     files = {p: path for p, path in paths.items() if path is not None}
     obs = Observation(
-        (start, end), floor, env_pre, env_post, armed, files, pairs, actions, options.tags
+        (start, end), floor, env_pre, env_post, armed, files, pairing.pairs, actions, options.tags
     )
     obs.stopped = stopped
+    obs.unpaired = pairing.failed
     return assemble(out, probes, target.chain, obs)
