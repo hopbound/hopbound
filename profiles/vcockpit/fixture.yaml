@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Fixture: the TIP verbs this profile offers, one executable each under scripts/. Not offered
+# (declared absent): load, apply. XDG_SESSION_TYPE: the display can be grabbed in an X11 session only.
+# VCOCKPIT_QNX_KEY: the path of the guest's key; required, never printed.
+schema: hopbound/fixture/v0
+environment: [VCOCKPIT_OSS, VECU_PYTHON, DISPLAY, XAUTHORITY, HOME, XDG_SESSION_TYPE, VCOCKPIT_QNX_KEY]
+actions:
+  describe: { script: scripts/describe, timeout_s: 200 }
+  start: { script: scripts/start, timeout_s: 660 }
+  stop: { script: scripts/stop, timeout_s: 420 }
+  status: { script: scripts/status, timeout_s: 90 }
+  reset: { script: scripts/reset, timeout_s: 480 }
+  stimulate: { script: scripts/stimulate, timeout_s: 180 }
+  inject: { script: scripts/inject, timeout_s: 150 }
+  revert: { script: scripts/revert, timeout_s: 180 }
+  pair: { script: scripts/pair, timeout_s: 150 }
+  collect: { script: scripts/collect, timeout_s: 60 }
+# effect: the ECU sends every 100 ms at the slowest; quiet_ms adds up the pauses of its frames on the
+# bus that are longer than 300 ms, so an ECU that runs adds nothing.
+# The gauge's faults cannot be undone: the cockpit's monitor latches the first one it finds.
+injections:
+  - { point: vecu, kind: stop, effect: { part: vecu, counter: quiet_ms, at_least: 1000 } }
+  - { point: gauge, kind: stop, revertible: false, once_per_run: true }
+  - { point: gauge, kind: wrong-telltale, revertible: false, once_per_run: true }

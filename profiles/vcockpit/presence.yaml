@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: is each capability there at all? No time here is a result: a bound says only how long to look.
+# A log line and a display change are read after they happened, so "within" is one-sided.
+schema: hopbound/presence/v0
+checks:
+  - id: A1
+    capability: "both guests and the ECU start, report and stop, three times from a clean state"
+    timeout_s: 1500
+    steps:
+      - { action: start }
+      - { action: status }
+      - { action: stop }
+      - { repeat: 3 }
+    expect:
+      - { kind: status_reports, up: [qnx, debian, vecu] }
+  # A2 and A3 have the same steps, so they are judged on one run.
+  - id: A2
+    capability: "every signal step reaches the bus and the QNX guest"
+    timeout_s: 1500
+    steps: &telltales
+      - { action: start }
+      - { action: stimulate, args: [a2-a3], id: send }
+      - { action: stop }
+    expect:
+      - { kind: steps_seen, probe: p-can, boundary: b1 }
+      - { kind: steps_seen, probe: p-state, boundary: b2 }
+  - id: A3
+    capability: "telltales follow the signals and the independent monitor stays quiet"
+    timeout_s: 1500
+    steps: *telltales
+    expect:
+      # the gauge shows one brake telltale for the parking brake and for low fluid
+      - kind: steps_seen
+        probe: p-state
+        boundary: b3
+        signals: { turn_left: turn_left, turn_right: turn_right, parking_brake: brake, fluid_low: brake }
+      - { kind: display_shows, probe: p-display, region: turn-left, state: "on", after: { step: send, signal: turn_left, value: 1 }, within_s: 1.5 }
+      - { kind: display_shows, probe: p-display, region: turn-left, state: "off", after: { step: send, signal: turn_left, value: 0 }, within_s: 1.5 }
+      - { kind: display_shows, probe: p-display, region: turn-right, state: "on", after: { step: send, signal: turn_right, value: 1 }, within_s: 1.5 }
+      - { kind: display_shows, probe: p-display, region: turn-right, state: "off", after: { step: send, signal: turn_right, value: 0 }, within_s: 1.5 }
+      - { kind: display_shows, probe: p-display, region: brake, state: "on", after: { step: send, signal: parking_brake, value: 1 }, within_s: 1.5 }
+      - { kind: display_shows, probe: p-display, region: brake, state: "off", after: { step: send, signal: parking_brake, value: 0 }, within_s: 1.5 }
+      - { kind: no_match, probe: p-qnx-log, pattern: monitor-fault }
+  - id: A6c
+    capability: "a silent ECU is noticed, and its return too"
+    timeout_s: 1500
+    steps:
+      - { action: start }
+      - { action: inject, args: [vecu, stop], id: silence }
+      - { wait_s: 5 }
+      - { action: revert, args: [vecu, stop], id: return }
+      - { wait_s: 5 }
+      - { action: stop }
+    expect:
+      - { kind: match_within, probe: p-qnx-log, pattern: stale, after: { step: silence }, within_s: 5 }
+      # 31: all five signals valid again
+      - { kind: match_within, probe: p-state, attrs: { signal: valid, value: 31 }, after: { step: return }, within_s: 5 }
+  - id: A7a
+    capability: "a gauge that stops is found and shown by a path independent of it"
+    timeout_s: 1500
+    steps:
+      - { action: start }
+      - { action: stimulate, args: [settle] }
+      - { action: inject, args: [gauge, stop], id: fault }
+      - { wait_s: 5 }
+      - { action: stop }
+    expect:
+      - { kind: display_shows, probe: p-display, region: red-band, state: "on", after: { step: fault }, within_s: 2 }
+      - { kind: match_within, probe: p-vecu-log, pattern: fault-notice, attrs: { mask: "0x4000" }, after: { step: fault }, within_s: 5 }
+      - { kind: match_within, probe: p-qnx-log, pattern: gauge-not-updating, after: { step: fault }, within_s: 5 }
+  - id: A7b
+    capability: "a telltale drawn wrong is found and shown by a path independent of the gauge"
+    timeout_s: 1500
+    steps:
+      - { action: start, args: [fault-injection] }
+      - { action: stimulate, args: [settle] }
+      - { action: inject, args: [gauge, wrong-telltale], id: fault }
+      - { wait_s: 5 }
+      - { action: stop }
+    expect:
+      - { kind: display_shows, probe: p-display, region: red-band, state: "on", after: { step: fault }, within_s: 2 }
+      - { kind: match_within, probe: p-vecu-log, pattern: fault-notice, attrs: { mask: "0x0020" }, after: { step: fault }, within_s: 5 }
+      - { kind: match_within, probe: p-qnx-log, pattern: wrong-telltale, after: { step: fault }, within_s: 5 }

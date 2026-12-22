@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Instrument: vCockpit seen from the host and from one of its own programs in the guest. Everything a
+# collector stamps is on host-raw (CLOCK_MONOTONIC_RAW, which nothing steers). CAN frames carry the
+# kernel's realtime stamps, mapped to host-raw by anchors in the same file. The guest's clock is
+# paired around each window and serves order only. Every file is complete after `stop`.
+schema: hopbound/probes/v0
+target: { name: vcockpit, version: 02f9d9f }
+reference_clock: host-raw
+clocks:
+  qnx-mono: { resolution_ns: 1000000 }
+domains:
+  - { id: host, kind: host-process, clock: host-raw, binding: collectors }
+  - { id: qnx, kind: guest, clock: qnx-mono, binding: vcockpit-state }
+probes:
+  # b0: a step frame of the stimulus. b1: the ECU's signal frames.
+  - id: p-can
+    domain: host
+    source: socketcan-log
+    finalized_by: stop
+    args:
+      file: can.log
+      clock_source: CLOCK_REALTIME
+      anchor_clock: CLOCK_MONOTONIC_RAW
+      timing: mapped
+      decode:
+        "0x300":
+          boundary: b0
+          fields:
+            cmd: { shift: 0, bits: 8, names: { 1: set, 2: resume } }
+            signal:
+              shift: 8
+              bits: 8
+              names: { 1: speed, 2: turn_left, 3: turn_right, 4: parking_brake, 5: fluid_low }
+            value: { shift: 16, bits: 16 }
+            seq: { shift: 32, bits: 8 }
+        "0x100": { boundary: b1, signals: { speed: { shift: 0, bits: 16 } } }
+        "0x110":
+          boundary: b1
+          signals: { turn_left: { shift: 0, bits: 1 }, turn_right: { shift: 1, bits: 1 } }
+        "0x120":
+          boundary: b1
+          signals: { parking_brake: { shift: 0, bits: 1 }, fluid_low: { shift: 1, bits: 1 } }
+        # the cockpit's fault notice to the ECU: evidence, no boundary of the chain
+        "0x140":
+          kind: fault-notice
+          fields:
+            mask: { shift: 0, bits: 16 }
+            monitor_seq: { shift: 16, bits: 16 }
+            relay_seq: { shift: 32, bits: 8 }
+      # what the ECU says it sent, beside what was seen: recorded, not judged
+      producer:
+        probe: p-vecu-log
+        pattern: sent-counts
+        restart: ecu-start
+        counts: { "0x100": sent_100, "0x110": sent_110, "0x120": sent_120 }
+        stimulus: b0
+  # b2: the vehicle word as the receiver wrote it. b3: the commanded word as the gauge published it.
+  - id: p-state
+    domain: qnx
+    source: vcockpit-state
+    finalized_by: stop
+    args:
+      file: state.log
+      arm_file: state-early.log
+      timing: sampled
+      words:
+        vehicle:
+          boundary: b2
+          fields:
+            turn_left: { shift: 0, bits: 1 }
+            turn_right: { shift: 1, bits: 1 }
+            parking_brake: { shift: 2, bits: 1 }
+            fluid_low: { shift: 3, bits: 1 }
+            valid: { shift: 5, bits: 5 }
+            speed: { shift: 16, bits: 16 }
+          seq: { shift: 32, bits: 32 }
+        commanded:
+          boundary: b3
+          fields:
+            turn_left: { shift: 0, bits: 1 }
+            turn_right: { shift: 1, bits: 1 }
+            seatbelt: { shift: 2, bits: 1 }
+            high_beam: { shift: 3, bits: 1 }
+            check_engine: { shift: 4, bits: 1 }
+            brake: { shift: 5, bits: 1 }
+            signals-lost: { shift: 15, bits: 1 }
+          seq: { shift: 32, bits: 32 }
+          keep: { t_ms: { shift: 16, bits: 16 } }
+        faults:
+          fields: { mask: { shift: 0, bits: 16 } }
+          seq: { shift: 32, bits: 32 }
+  # b6: the monitor's fault line; also the receiver's lines about signals that stopped coming.
+  - id: p-qnx-log
+    domain: host
+    source: stamped-lines
+    finalized_by: stop
+    args:
+      file: qemu-qnx.stamped.jsonl
+      clock_source: CLOCK_MONOTONIC_RAW
+      timing: upper-bound
+      patterns:
+        monitor-fault: "telltale-monitor: FAULT "
+        gauge-not-updating: "telltale-monitor: FAULT gauge not updating seq="
+        wrong-telltale: "telltale-monitor: FAULT (?P<telltale>[a-z_-]+) commanded=(?P<commanded>on|off) displayed=(?P<displayed>[a-z]+)"
+        stale: "vehicle-receiver: stale mask=(?P<mask>0x[0-9a-f]+)"
+        valid: "vehicle-receiver: valid mask=(?P<mask>0x[0-9a-f]+)"
+        frames: "cluster-gauge: frames (?P<frames>[0-9]+)"
+  - id: p-vecu-log
+    domain: host
+    source: stamped-lines
+    finalized_by: stop
+    args:
+      file: qemu-vecu.stamped.jsonl
+      clock_source: CLOCK_MONOTONIC_RAW
+      timing: upper-bound
+      patterns:
+        fault-notice: "vecu: cockpit fault notice mask=(?P<mask>0x[0-9a-f]{4}) "
+        sent-counts: "vecu: status sent 0x100=(?P<sent_100>[0-9]+) 0x110=(?P<sent_110>[0-9]+) 0x120=(?P<sent_120>[0-9]+) "
+        ecu-start: "vecu: start thread priority="
+  # b5: the telltales' regions of the cockpit window.
+  - id: p-display
+    domain: host
+    source: display
+    finalized_by: stop
+    args:
+      file: display.jsonl
+      clock_source: CLOCK_MONOTONIC_RAW
+      timing: sampled
+  # exchanges with the guest's clock, asked of the fixture (`pair qnx-mono`) around each window
+  - { id: p-qnx-clock, domain: qnx, source: pairs }
+  - id: p-proxy
+    domain: host
+    source: none
+    unobserved: "proxy probes are built with the forked ledger (later work order)"

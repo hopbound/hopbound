@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# vecu-step scenario: <delay in s> <signal> <value>
+# every signal to a known state; the ECU leaves its own drive cycle
+0.3 speed 0
+0.3 turn_left 0
+0.3 turn_right 0
+0.3 parking_brake 0
+0.3 fluid_low 0

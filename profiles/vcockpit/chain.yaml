@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Instrument: a stimulus step to what the driver sees, and to the independent monitor's verdict.
+# One trunk, two branches after the gauge publishes what it commands: monitor (b6) and display
+# (b4, b5). Items are not followed from boundary to boundary yet, so no ledger is made of it.
+# b0 to b1 is the emulated ECU, translated instruction by instruction: a property of the virtual
+# twin (a functional-parity target for one use case, reached the same way as the real one).
+schema: hopbound/chain/v0
+path: { id: vcockpit-telltale }
+definition: reaction_time
+boundaries:
+  - { id: b0, probe: p-can, observed: true }
+  - { id: b1, probe: p-can, observed: true }
+  - { id: b2, probe: p-state, observed: true }
+  - { id: b3, probe: p-state, observed: true }
+  - { id: b4, probe: p-proxy, observed: false, reason: "proxy probes are built with the forked ledger (later work order)" }
+  - { id: b5, probe: p-display, observed: true }
+  - { id: b6, probe: p-qnx-log, observed: false, reason: "the monitor logs faults only, so a healthy item never shows here; its fault line is read as an upper bound" }
+hops:
+  - { id: ecu, from: b0, to: b1, component: vecu, visibility: boundary }
+  - { id: receive, from: b1, to: b2, component: vehicle-receiver, visibility: boundary }
+  - { id: gauge, from: b2, to: b3, component: cluster-gauge, visibility: boundary }
+  - { id: check, from: b3, to: b6, component: telltale-monitor, branch: monitor, visibility: boundary }
+  - { id: render, from: b3, to: b4, component: gpu-proxy, branch: display, visibility: boundary }
+  - { id: present, from: b4, to: b5, component: compositor, branch: display, visibility: boundary }
+correlation: { strategy: stimulus-encoded, decoder: none-yet }

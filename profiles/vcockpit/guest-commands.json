@@ -1,0 +1,9 @@
+{
+  "state_file": "/tmp/hb-state.log",
+  "sampler_start": "vcockpit-state --every 10 --out /tmp/hb-state.log > /tmp/hb-state.err 2>&1 < /dev/null &",
+  "sampler_stop": "slay -s SIGTERM vcockpit-state",
+  "sampler_fetch": "cat /tmp/hb-state.log",
+  "gauge_stop": "slay -s SIGSTOP cluster-gauge",
+  "gauge_wrong_telltale": "echo brake > /tmp/vcockpit-inject-fault",
+  "sample_per_line": "while read -r x; do vcockpit-state; done"
+}

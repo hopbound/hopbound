@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Lei Zhou
+# Method: port declaration for vCockpit on one Linux host (deployment model D0). The host's kernel,
+# binaries and build ids are read at run time by `hopbound host`, not written here.
+schema: hopbound/port/v0
+platform:
+  name: linux-host-kvm-guests
+  description: >-
+    One x86-64 Linux host with an X11 session: a QNX guest (instrument cluster, monitor, receiver)
+    and a Linux guest under KVM, a chassis ECU (Zephyr on an emulated x86 PC) under instruction
+    translation, a virtual CAN bus.
+deployment: { models: [D0], placement: "one host; the guests share its CPUs and GPU, no CPU is set apart" }
+coverage:
+  - { layer: bus, observed: "every frame on vcan0, stamped by the host's kernel" }
+  - { layer: guest-state, observed: "the vehicle, commanded and faults words, sampled every 10 ms by the target's own program" }
+  - { layer: logs, observed: "the QNX guest's and the ECU's consoles, stamped when read" }
+  - { layer: display, observed: "the cockpit window's telltale regions, grabbed every 200 ms" }
+clocks:
+  - { clock: host-raw, mapping: "reference (CLOCK_MONOTONIC_RAW)", error: "0 ns" }
+  - { clock: qnx-mono, mapping: "paired over SSH before and after each window", error: "in each bundle, with the bracket's verdict" }
+  - { clock: CLOCK_REALTIME, mapping: "CAN stamps only: anchors every 100 ms in can.log", error: "in each event: err_est_ns, err_bound_ns" }
+differences:
+  - "the ECU is emulated by translation: its time from a step to a frame is a property of the emulation"
+declared_absent:
+  - { capability: weston-timeline, line: "not built by vCockpit" }
+  - { capability: qnx-kernel-trace, line: "not offered" }
+  - { capability: monitor-monotonic-time, line: "the monitor logs t= modulo 65.5 s; the host's read time is used instead" }
+  - { capability: ecu-clock, line: "emulated by translation; not observed" }
+  - { capability: load, line: "no load is offered by this profile" }
+  - { capability: apply, line: "no control is offered by this profile" }
+reach:
+  - { what: lifecycle, how: "launcher start, status, stop", kind: control }
+  - { what: stimulus, how: "vecu-step --scenario", kind: control }
+  - { what: ECU stop and start, how: "launcher vecu-stop, vecu-start", kind: control }
+  - { what: gauge stop, how: "SSH: slay -s SIGSTOP cluster-gauge", kind: control }
+  - { what: wrong telltale, how: "fault-injection gauge image and a trigger file written over SSH", kind: test-point }
+  - { what: guest shared state, how: "vcockpit-state --every 10, started over SSH, its file fetched at stop; costs one more guest process that samples every 10 ms", kind: test-point }
+  - { what: lines per monitor check, how: "monitor restarted with --log-checks; not used by this profile", kind: test-point }
+  - { what: Weston timeline, how: none, kind: absent, reason: "not built by vCockpit" }
+  - { what: QNX kernel trace, how: none, kind: absent, reason: "not offered" }
