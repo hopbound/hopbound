@@ -269,10 +269,18 @@ def _match_within(item: Mapping[str, Any], view: View) -> Verdict:
     )
 
 
-def _display_shows(item: Mapping[str, Any], view: View) -> Verdict:
+def _not_judged(item: Mapping[str, Any], view: View) -> str | None:
+    """Why the display's file cannot answer for the item's region, if it cannot."""
     unusable = view.decoded.unusable.get(item["probe"])
-    if unusable is not None:
-        return _fail(unusable)
+    if unusable is None and item["region"] not in view.decoded.regions.get(item["probe"], ()):
+        return f"region {item['region']} not calibrated: not judged"
+    return unusable
+
+
+def _display_shows(item: Mapping[str, Any], view: View) -> Verdict:
+    not_judged = _not_judged(item, view)
+    if not_judged is not None:
+        return _fail(not_judged)
     region, state = item["region"], item["state"]
     changes = [p for p in view.events(item["probe"]) if p.event.attrs.get("region") == region]
     if state == ON and not any(p.event.attrs.get("state") == ON for p in changes):

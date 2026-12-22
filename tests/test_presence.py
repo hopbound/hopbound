@@ -164,13 +164,6 @@ ERROR = "print(json.dumps({'status': 'error', 'error': 'broken'}))\n"
             {"stimulate": BODIES["stimulate"].replace("say(", "os.remove(up); say(")},
             "cycle 1: calibration verdict fail: the target was not running at the end",
         ),
-        (
-            {
-                "stimulate": "open(os.path.join(run, 'in.jsonl'), 'a').write('rubbish\\n'); "
-                + BODIES["stimulate"]
-            },
-            "cycle 1: instrument loss: p-in 1",
-        ),
     ],
 )
 def test_what_fails_a_check_whatever_it_expects(
@@ -182,6 +175,20 @@ def test_what_fails_a_check_whatever_it_expects(
     assert any(r.startswith(reason) for r in one["reasons"]), one["reasons"]
     ran = calls(out / "A1" / "c1")
     assert ran.count("stop") == 1  # whatever failed, the target was stopped, once
+
+
+def test_loss_fails_only_the_checks_that_use_the_probe(tmp_path: Path) -> None:
+    rubbish = "open(os.path.join(run, 'in.jsonl'), 'a').write('rubbish\\n'); "
+    quiet = {"kind": "no_match", "pattern": "x"}
+    uses = changed(A1, id="A2", expect=[*A1["expect"], {**quiet, "probe": "p-in"}])
+    other = changed(A1, id="A3", expect=[{**quiet, "probe": "p-out"}])
+    profile = profile_with(tmp_path, A1, uses, other, stimulate=rubbish + BODIES["stimulate"])
+    by_id = {c["id"]: c for c in presence(profile, tmp_path / "out")["checks"]}
+    assert {i: c["status"] for i, c in by_id.items()} == {"A1": "pass", "A2": "fail", "A3": "pass"}
+    lost = "instrument loss: p-in 1"
+    assert by_id["A2"]["reasons"] == [f"cycle 1: {lost}", f"cycle 2: {lost}"]
+    for one in by_id.values():  # reported whatever the check uses
+        assert all(lost in capture["report"] for capture in one["captures"])
 
 
 def test_a_step_that_fails_ends_the_steps_but_keeps_the_capture(tmp_path: Path) -> None:

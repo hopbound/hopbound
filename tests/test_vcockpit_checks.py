@@ -47,7 +47,7 @@ class Played:
     deaf: str = ""  # a signal the guest never takes over
     silent: tuple[int, int] = (END, END)  # the ECU sends nothing between these
     fault: tuple[int, int, str] = (END, 0, "")  # when, mask, the monitor's line
-    band: bool = True
+    band: bool | None = True  # None: no region was calibrated for it
     notes: list[tuple[int, str, str]] = field(default_factory=list)  # when, log, line
 
     def value(self, signal: str, t: int) -> int:
@@ -123,8 +123,9 @@ class Played:
         for t in range(0, END, 200 * MS):
             word = self.commanded(t - 50 * MS)
             regions = {name: "on" if word >> bit & 1 else "off" for name, bit in SHOWN.items()}
-            shown = self.band and t >= self.fault[0] + 500 * MS
-            regions["red-band"] = "on" if shown else "off"
+            if self.band is not None:
+                shown = self.band and t >= self.fault[0] + 500 * MS
+                regions["red-band"] = "on" if shown else "off"
             grab = {"t0": t, "t1": t + 60 * MS, "frame_sha256": "0" * 64, "regions": regions}
             lines.append(json.dumps(grab))
         return lines
@@ -237,9 +238,23 @@ def test_a_gauge_fault(tmp_path: Path, check: str) -> None:
     assert verdicts(Played(fault=FAULTS[check]), check, fault, tmp_path) == []
     unshown = verdicts(Played(fault=FAULTS[check], band=False), check, fault, tmp_path)
     assert unshown == ["red band never seen on the host display"]
+    unknown = verdicts(Played(fault=FAULTS[check], band=None), check, fault, tmp_path)
+    assert unknown == ["region red-band not calibrated: not judged"]
     assert len(verdicts(Played(), check, fault, tmp_path)) == 3
     other = FAULTS["A7b" if check == "A7a" else "A7a"]
     assert len(verdicts(Played(fault=other), check, fault, tmp_path)) == 2
+
+
+def test_a_region_that_never_changes_in_the_window_is_still_calibrated(tmp_path: Path) -> None:
+    """Its only event is the first grab's, before the window."""
+    bundle, _ = Played(fault=FAULTS["A7a"], band=False).decoded(tmp_path)
+    decoded = decode(tmp_path, {**bundle, "window": {"start_ns": S, "end_ns": END}})
+    assert not [e for e in decoded.by_probe["p-display"] if e.attrs["region"] == "red-band"]
+    fault = Action("inject", ("gauge", "stop"), "fault", 4 * S, 5 * S, True)
+    shown = CHECKS["A7a"]["expect"][0]
+    assert judge(shown, View((fault,), decoded, END)).reason == (
+        "red band never seen on the host display"
+    )
 
 
 def test_the_bundle_makes_no_ledger_but_decodes_the_same_twice(tmp_path: Path) -> None:

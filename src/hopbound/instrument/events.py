@@ -60,8 +60,8 @@ class Adapter(Protocol):
     """Reads one raw file of one probe.
 
     An adapter may also offer: ``refused`` (why its file cannot be used at all), ``unusable`` (why
-    it says nothing yet, which is no fault), ``losses`` (the timed part of ``lost``) and
-    ``report`` (lines for a reader)."""
+    it says nothing yet, which is no fault), ``losses`` (the timed part of ``lost``), ``regions``
+    (what of a display its file can speak of) and ``report`` (lines for a reader)."""
 
     lost: int
 

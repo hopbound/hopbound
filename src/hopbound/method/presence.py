@@ -7,8 +7,9 @@ probes. From ``start`` to ``stop`` is one capture, whose window covers the steps
 ``repeat: N`` runs the whole sequence N times, each from ``reset``. Checks with the same steps and
 timeout are judged on the same run of them. Every ``expect`` item (see ``judge``) must hold in every
 cycle, and a check also fails when an action fails, the time is up, the calibration verdict is
-``fail``, an instrument lost something inside the window (``instrument loss``: never held against
-the target), or the target still runs after ``stop``.
+``fail``, a probe that one of its ``expect`` items names lost something inside the window
+(``instrument loss``: never held against the target), or the target still runs after ``stop``. What
+any probe lost is a line of the capture's report.
 
 The result is ``presence.json`` alone, tagged ``virtual``: per check its status and date, what was
 seen, and each capture by path and checksum. No ledger is made and no record written. It names, by
@@ -72,12 +73,13 @@ class Context:
 
 @dataclass(frozen=True)
 class Cycle:
-    """One run from ``start`` to ``stop``: its entry in the result, what a judge needs, and why it
-    fails whatever a check expects."""
+    """One run from ``start`` to ``stop``: its entry in the result, what a judge needs, why it fails
+    whatever a check expects, and what each probe lost in the window."""
 
     entry: dict[str, Any] | None
     view: View | None
     reasons: tuple[str, ...]
+    lost: Mapping[str, int] = field(default_factory=dict)
 
 
 def script_of(presence_check: Mapping[str, Any], fixture: Fixture, where: str) -> Script:
@@ -190,9 +192,9 @@ def _bundled(action: Action) -> dict[str, Any]:
     return {"verb": action.verb, "args": list(action.args), "status": status}
 
 
-def _losses(bundle: Mapping[str, Any]) -> list[str]:
-    lost = [f"{p} {c['lost']}" for p, c in sorted(bundle["counts"].items()) if c["lost"]]
-    return [f"instrument loss: {', '.join(lost)}"] if lost else []
+def _loss_line(lost: Mapping[str, int]) -> list[str]:
+    said = ", ".join(f"{probe} {count}" for probe, count in sorted(lost.items()))
+    return [f"instrument loss: {said}"] if said else []
 
 
 def run_cycle(ctx: Context, script: Script, where: str, deadline: int) -> Cycle:
@@ -241,7 +243,7 @@ def _cycle(ctx: Context, run: _Run, where: str, bundle: Mapping[str, Any]) -> Cy
     reasons = list(run.reasons)
     if calibration["verdict"] == "fail":
         reasons.append(f"calibration verdict fail: {'; '.join(calibration['reasons'])}")
-    reasons += _losses(bundle)
+    lost = {p: int(c["lost"]) for p, c in bundle["counts"].items() if c["lost"]}
     counts = [a.data.get("sent") for a in run.actions if a.verb == "stimulate" and a.ok]
     sent = sum(n for n in counts if isinstance(n, int))
     report = [f"{p}: {line}" for p, lines in sorted(decoded.reports.items()) for line in lines]
@@ -260,10 +262,10 @@ def _cycle(ctx: Context, run: _Run, where: str, bundle: Mapping[str, Any]) -> Cy
             }
             for a in run.actions
         ],
-        "report": [*report, *producer_lines(ctx.probes, decoded, sent)],
+        "report": [*_loss_line(lost), *report, *producer_lines(ctx.probes, decoded, sent)],
     }
     view = View(tuple(run.actions), decoded, bundle["window"]["end_ns"])
-    return Cycle(entry, view, tuple(reasons))
+    return Cycle(entry, view, tuple(reasons), lost)
 
 
 def _today() -> str:
@@ -285,9 +287,11 @@ def judge_check(presence_check: Mapping[str, Any], cycles: Sequence[Cycle]) -> d
     """The result entry of one check over the cycles it is judged on."""
     reasons: list[str] = []
     items = []
+    named = {item["probe"] for item in presence_check["expect"] if "probe" in item}
     for number, cycle in enumerate(cycles, 1):
         label = f"cycle {number}: " if len(cycles) > 1 else ""
-        reasons += [f"{label}{r}" for r in cycle.reasons]
+        lost = {probe: count for probe, count in cycle.lost.items() if probe in named}
+        reasons += [f"{label}{r}" for r in (*cycle.reasons, *_loss_line(lost))]
         if cycle.view is None:
             reasons.append(f"{label}no capture to judge")
             continue

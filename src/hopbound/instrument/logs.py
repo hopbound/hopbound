@@ -22,11 +22,12 @@ header, then ``{"t": <ns>, "line": "<text>"}``; ``"partial": true`` marks a line
 which is lost. ``args.patterns`` (name -> regular expression) names what a line matches in
 ``attrs.match``; its named groups become ``attrs``. The event is no later than ``t``.
 
-``display``: regions of a display, grabbed on a fixed period. The header also gives ``period_ns``
-and ``regions_confirmed``; then ``{"t0": <ns>, "t1": <ns>, "frame_sha256": "...", "regions":
-{"<name>": "on" | "off" | "unknown"}}``. An event is made when a region changes: it did between the
-start of the grab before and the end of this one. A grab missing from the period is lost. Regions a
-person has not confirmed make the probe unusable, which is no fault of the target's."""
+``display``: regions of a display, grabbed on a fixed period. The header also gives ``period_ns``,
+``regions_confirmed`` and ``regions`` (their names); then ``{"t0": <ns>, "t1": <ns>,
+"frame_sha256": "...", "regions": {"<name>": "on" | "off" | "unknown"}}``. An event is made when a
+region changes: it did between the start of the grab before and the end of this one. A grab missing
+from the period is lost. Regions a person has not confirmed make the probe unusable, which is no
+fault of the target's."""
 
 from __future__ import annotations
 
@@ -286,6 +287,7 @@ class DisplayAdapter(_Reader):
     def __init__(self, clock: str) -> None:
         super().__init__(clock)
         self.unusable: str | None = None
+        self.regions: frozenset[str] = frozenset()  # those the file can say something of
 
     def read(
         self, raw_path: Path, chain: Mapping[str, Any], probe: Mapping[str, Any]
@@ -311,6 +313,10 @@ class DisplayAdapter(_Reader):
             if grabs:
                 self._missed(grabs[-1], grab, period)
             grabs.append(grab)
+        named = header.get("regions")
+        self.regions = frozenset(map(str, named) if isinstance(named, list) else ()).union(
+            *(g.regions for g in grabs)
+        )
         self._summarise(grabs)
         served = sorted(_served(chain, probe))
         boundary = served[0] if len(served) == 1 else str(probe["id"])

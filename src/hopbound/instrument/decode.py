@@ -74,6 +74,7 @@ class Decoded:
     unusable: Mapping[str, str] = field(default_factory=dict)  # probe -> why it says nothing yet
     by_probe: Mapping[str, tuple[Event, ...]] = field(default_factory=dict)
     reports: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # what to tell a reader
+    regions: Mapping[str, frozenset[str]] = field(default_factory=dict)  # a display's, calibrated
 
 
 def sha256_file(path: Path) -> str:
@@ -258,6 +259,7 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
     unusable: dict[str, str] = {}
     by_probe: dict[str, tuple[Event, ...]] = {}
     reports: dict[str, tuple[str, ...]] = {}
+    regions: dict[str, frozenset[str]] = {}
     for probe in probes["probes"]:
         if probe["source"] not in ADAPTERS or probe["id"] not in raws:
             continue
@@ -271,6 +273,7 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         why = getattr(adapter, "unusable", None)
         if why is not None:
             unusable[probe["id"]] = why
+        regions[probe["id"]] = getattr(adapter, "regions", frozenset())
         reports[probe["id"]] = tuple(getattr(adapter, "report", ()))
         no_pairs.update(e.clock for e in placed["no_pairs"])
         kept, repeats = _first_only(placed["in"])
@@ -296,6 +299,7 @@ def decode(bundle_dir: Path, bundle: Mapping[str, Any], res_ref: int | None = No
         unusable,
         by_probe,
         {p: lines for p, lines in reports.items() if lines},
+        {p: names for p, names in regions.items() if names},
     )
 
 

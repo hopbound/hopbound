@@ -33,7 +33,14 @@ def view(
     sent = Action("stimulate", ("x",), "stimulate", S, 4 * S, True, {"steps": reported})
     maps = {"ref": identity("ref"), "guest": GUEST, "lost": unaligned("ref", "lost")}
     decoded = Decoded(
-        "ref", tuple(events), {}, maps, {}, unusable=unusable or {}, by_probe={"p": tuple(events)}
+        "ref",
+        tuple(events),
+        {},
+        maps,
+        {},
+        unusable=unusable or {},
+        by_probe={"p": tuple(events)},
+        regions={"p": frozenset({"red-band"})},
     )
     return View((sent, *actions), decoded, 4 * S)
 
@@ -219,6 +226,12 @@ def test_display_shows_the_region() -> None:
 )
 def test_display_does_not_show_the_region(events: list[Event], reason: str) -> None:
     assert failed(judge(SHOWS, view(events))) == reason
+
+
+@pytest.mark.parametrize("state", ["on", "off"])
+def test_a_region_nobody_calibrated_is_not_judged_as_absent(state: str) -> None:
+    item = {**SHOWS, "region": "blue-band", "state": state}
+    assert failed(judge(item, view([]))) == "region blue-band not calibrated: not judged"
 
 
 def test_display_shows_names_what_makes_the_probe_unusable_and_an_unsent_step() -> None:

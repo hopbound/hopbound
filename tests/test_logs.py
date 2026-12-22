@@ -302,6 +302,13 @@ def test_a_region_changed_between_two_grabs(tmp_path: Path) -> None:
     assert "1 grab(s) with a region that is neither on nor off" in adapter.report
 
 
+def test_the_regions_a_file_can_speak_of(tmp_path: Path) -> None:
+    path = jsonl(tmp_path / "d", CONFIRMED, grab(0, red="off"))
+    assert read("display", path, DISPLAY)[1].regions == {"red"}
+    named = header(period_ns=200 * MS, regions_confirmed=True, regions=["left", "red"])
+    assert read("display", jsonl(tmp_path / "e", named), DISPLAY)[1].regions == {"left", "red"}
+
+
 def test_missed_grabs_are_lost_when_they_were(tmp_path: Path) -> None:
     path = jsonl(tmp_path / "d", CONFIRMED, *(grab(s, red="off") for s in (0, 1, 4, 5)))
     _, adapter = read("display", path, DISPLAY)
