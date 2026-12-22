@@ -23,7 +23,8 @@ from typing import Any
 import pytest
 
 from hopbound.instrument import adapters
-from hopbound.instrument.adapters import Event, Ros2ChainAdapter
+from hopbound.instrument.adapters import Ros2ChainAdapter
+from hopbound.instrument.events import Event
 from hopbound.instrument.files import load
 from hopbound.instrument.ledger import Ledger, build
 

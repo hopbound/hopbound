@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Lei Zhou
-"""Format adapters: native raw files to normalised boundary events.
+"""Format adapters: native raw files to normalised boundary events, and their registry.
 
 An adapter reads one raw file for one probe and yields ``Event`` objects; a line it cannot parse
 or validate is counted in ``lost`` and never raises out of ``read``. Adapters are registered by
@@ -9,7 +9,6 @@ the probe ``source`` name. Each also offers ``arm_check``: whether the probe's s
 
 from __future__ import annotations
 
-import json
 import re
 import struct
 import time
@@ -18,93 +17,23 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any
+
+from hopbound.instrument.can import SocketcanLogAdapter
+from hopbound.instrument.events import Adapter, Event, boundaries_of, is_int, lines_of, object_of
+from hopbound.instrument.logs import (
+    DisplayAdapter,
+    StampedLinesAdapter,
+    StateWordsAdapter,
+    arm_headed,
+    arm_state,
+)
 
 ARM_BOUND_S = 2.0
 ARM_POLL_S = 0.05
 ROS2_ARM_BOUND_S = 10.0  # live CTF metadata must be on disk within 10 s of `start`
 ROS2_ARM_POLL_S = 0.2
 ARMED_AT_READ = "armed_at_read"  # fallback: armed on the trace directory, clock checked at read
-
-
-@dataclass(frozen=True)
-class Event:
-    """One boundary crossing (schemas: event model). ``attrs`` is what else the source says of it;
-    it takes no part in comparing or hashing events."""
-
-    boundary: str
-    item: int | str
-    t: int
-    clock: str
-    src: str
-    attrs: Mapping[str, Any] = field(default_factory=dict, compare=False, hash=False)
-
-    def as_json(self) -> dict[str, Any]:
-        """The event as an ``events.jsonl`` line."""
-        line: dict[str, Any] = {
-            "boundary": self.boundary,
-            "item": self.item,
-            "t": self.t,
-            "clock": self.clock,
-            "src": self.src,
-        }
-        if self.attrs:
-            line["attrs"] = dict(self.attrs)
-        return line
-
-
-@dataclass(frozen=True)
-class Loss:
-    """Something an instrument lost, and between which two times of its own clock."""
-
-    reason: str
-    count: int
-    first: int
-    last: int
-
-
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-class Adapter(Protocol):
-    """Reads one raw file of one probe.
-
-    An adapter may also offer: ``refused`` (why its file cannot be used at all), ``unusable`` (why
-    it says nothing yet, which is no fault), ``losses`` (the timed part of ``lost``) and
-    ``report`` (lines for a reader)."""
-
-    lost: int
-
-    def read(
-        self, raw_path: Path, chain: Mapping[str, Any], probe: Mapping[str, Any]
-    ) -> Iterator[Event]:
-        """Yield the probe's events; count malformed lines in ``lost``."""
-        ...
-
-
-def boundaries_of(chain: Mapping[str, Any], probe_id: str) -> dict[str, str]:
-    """Chain boundaries served by a probe: id -> declared clock (filled by the caller's domain)."""
-    return {b["id"]: probe_id for b in chain.get("boundaries", []) if b["probe"] == probe_id}
-
-
-def _lines(raw_path: Path) -> Iterator[tuple[int, str]]:
-    with raw_path.open("rb") as handle:
-        for number, raw in enumerate(handle, 1):
-            if not raw.strip():
-                continue  # blank (ASCII whitespace only): not a line of data
-            try:
-                yield number, raw.decode("utf-8")
-            except UnicodeDecodeError:
-                yield number, "\x00"  # undecodable: parsed as invalid, so counted lost
-
-
-def _object(text: str) -> dict[str, Any] | None:
-    try:
-        value = json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 class JsonlAdapter:
@@ -123,15 +52,15 @@ class JsonlAdapter:
     ) -> Iterator[Event]:
         """Yield events in file order."""
         served = boundaries_of(chain, str(probe["id"]))
-        for number, text in _lines(raw_path):
-            data = _object(text)
+        for number, text in lines_of(raw_path):
+            data = object_of(text)
             if (
                 data is None
                 or set(data) != {"b", "id", "t", "clock"}
                 or not isinstance(data["b"], str)
                 or data["b"] not in served
-                or not _is_int(data["id"])
-                or not _is_int(data["t"])
+                or not is_int(data["id"])
+                or not is_int(data["t"])
                 or data["clock"] != self.clock
             ):
                 self.lost += 1
@@ -156,14 +85,14 @@ class EdgesAdapter:
     ) -> Iterator[Event]:
         """Yield events in file order; a probe serving other than one boundary yields nothing."""
         served = sorted(boundaries_of(chain, str(probe["id"])))
-        for number, text in _lines(raw_path):
-            data = _object(text)
+        for number, text in lines_of(raw_path):
+            data = object_of(text)
             if (
                 len(served) != 1
                 or data is None
                 or set(data) != {"edge", "t", "clock"}
-                or not _is_int(data["edge"])
-                or not _is_int(data["t"])
+                or not is_int(data["edge"])
+                or not is_int(data["t"])
                 or data["clock"] != self.clock
             ):
                 self.lost += 1
@@ -200,9 +129,9 @@ class Ros2ChainAdapter:
         self, raw_path: Path, chain: Mapping[str, Any], probe: Mapping[str, Any]
     ) -> Iterator[Event]:
         """Yield the chain's boundary events in trace order."""
-        lines = list(_lines(raw_path))
+        lines = list(lines_of(raw_path))
         stages, problem = parse_stages(probe.get("args", {}).get("stages"))
-        header = _object(lines[0][1]) if lines else None
+        header = object_of(lines[0][1]) if lines else None
         if problem is None:
             problem = header_problem(header)
         if problem is not None:
@@ -212,7 +141,7 @@ class Ros2ChainAdapter:
             return
         state = _ChainState(stages, set(boundaries_of(chain, str(probe["id"]))))
         for number, text in lines[1:]:
-            data = _object(text)
+            data = object_of(text)
             if data is None or not _event_shape(data):
                 self._lose("malformed")
                 continue
@@ -268,10 +197,10 @@ def header_problem(header: Mapping[str, Any] | None) -> str | None:
 
 def _event_shape(data: Mapping[str, Any]) -> bool:
     return (
-        _is_int(data.get("cycles"))
+        is_int(data.get("cycles"))
         and isinstance(data.get("name"), str)
-        and _is_int(data.get("vpid"))
-        and _is_int(data.get("vtid"))
+        and is_int(data.get("vpid"))
+        and is_int(data.get("vtid"))
         and isinstance(data.get("f"), dict)
     )
 
@@ -464,8 +393,10 @@ def arm_edges(path: Path, bound_s: float = ARM_BOUND_S) -> str:
     del bound_s  # replayed, not live: nothing to wait for
     if not path.is_file():
         return "not_armed"
-    lines = list(_lines(path))
-    return "armed" if lines and all(_object(text) is not None for _, text in lines) else "not_armed"
+    lines = list(lines_of(path))
+    return (
+        "armed" if lines and all(object_of(text) is not None for _, text in lines) else "not_armed"
+    )
 
 
 CTF_MAGIC = 0x75D11D57
@@ -585,16 +516,36 @@ def arm_ros2_chain(path: Path, probe: Mapping[str, Any]) -> str:
 
 
 ArmChecker = Callable[[Path, Mapping[str, Any]], str]
-ADAPTERS: Mapping[str, type[JsonlAdapter] | type[EdgesAdapter] | type[Ros2ChainAdapter]] = (
-    MappingProxyType({"jsonl": JsonlAdapter, "edges": EdgesAdapter, "ros2-chain": Ros2ChainAdapter})
+ADAPTERS: Mapping[str, Callable[[str], Adapter]] = MappingProxyType(
+    {
+        "jsonl": JsonlAdapter,
+        "edges": EdgesAdapter,
+        "ros2-chain": Ros2ChainAdapter,
+        "socketcan-log": SocketcanLogAdapter,
+        "vcockpit-state": StateWordsAdapter,
+        "stamped-lines": StampedLinesAdapter,
+        "display": DisplayAdapter,
+    }
 )
+GROWING = MappingProxyType({"socketcan-log": True, "stamped-lines": False, "display": True})
 ARM_CHECKS: Mapping[str, ArmChecker] = MappingProxyType(
     {
         "jsonl": lambda path, probe: arm_jsonl(path),
         "edges": lambda path, probe: arm_edges(path),
         "ros2-chain": arm_ros2_chain,
+        "vcockpit-state": lambda path, probe: arm_state(path, probe)[0],
+        **{s: lambda path, probe: arm_headed(path, probe, _grows(probe))[0] for s in GROWING},
     }
 )
 ARM_REASONS: Mapping[str, Callable[[Path, Mapping[str, Any]], str]] = MappingProxyType(
-    {"ros2-chain": lambda path, probe: arm_ros2_chain_explained(path, probe, bound_s=0)[1]}
+    {
+        "ros2-chain": lambda path, probe: arm_ros2_chain_explained(path, probe, bound_s=0)[1],
+        "vcockpit-state": lambda path, probe: arm_state(path, probe)[1],
+        **{s: lambda path, probe: arm_headed(path, probe, _grows(probe), 0)[1] for s in GROWING},
+    }
 )
+
+
+def _grows(probe: Mapping[str, Any]) -> bool:
+    """Whether lines come in all the time from a probe's source; a log may be quiet."""
+    return GROWING[probe["source"]]

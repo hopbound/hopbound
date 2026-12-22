@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from hopbound.instrument.adapters import Event
 from hopbound.instrument.clocks import ClockMap
 from hopbound.instrument.comply import ContractError
+from hopbound.instrument.events import Event
 from hopbound.instrument.files import load
 from hopbound.method.policy import check_policy
 

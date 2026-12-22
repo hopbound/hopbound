@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hopbound.instrument.adapters import ADAPTERS, Adapter, Event, make_adapter
+from hopbound.instrument.adapters import ADAPTERS, make_adapter
 from hopbound.instrument.clocks import (
     Calibrated,
     ClockError,
@@ -36,6 +36,7 @@ from hopbound.instrument.clocks import (
     identity,
     unaligned,
 )
+from hopbound.instrument.events import Adapter, Event
 from hopbound.instrument.files import HopboundFileError, dump_json, load
 from hopbound.instrument.ledger import Ledger, build
 

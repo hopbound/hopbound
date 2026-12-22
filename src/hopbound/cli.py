@@ -20,8 +20,8 @@ from hopbound.instrument.capture import Options, Seams, Target, capture, finaliz
 from hopbound.instrument.decode import decode, load_bundle, uncorrelated, write_outputs
 from hopbound.instrument.files import VERSION, HopboundFileError, load
 from hopbound.instrument.host import read_host, write_host
-from hopbound.method.loop import VERIFIED, loop, selftest
 from hopbound.method.identity import content_sha256
+from hopbound.method.loop import VERIFIED, loop, selftest
 from hopbound.method.plan import load_plan, profile_sha256
 from hopbound.method.presence import RESULT, PresenceOptions, presence
 from hopbound.method.run import RunOptions, run

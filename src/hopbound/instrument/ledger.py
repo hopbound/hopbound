@@ -29,8 +29,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-from hopbound.instrument.adapters import Event
 from hopbound.instrument.clocks import ClockError, ClockMap, ceil_float, identity
+from hopbound.instrument.events import Event
 
 DEFAULT_BRANCH = "main"
 

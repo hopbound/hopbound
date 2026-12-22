@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 import yaml
+from test_method import SHEBANG, fake_profile, manifest
 
 from hopbound.cli import main
 from hopbound.fixture.conform import FIXTURE_ITEMS, Session, run_items
@@ -18,7 +19,6 @@ from hopbound.instrument.files import HopboundFileError, load
 from hopbound.method.plan import PlanError, load_plan
 from hopbound.method.presence import presence
 from hopbound.method.run import RunOptions, run
-from test_method import SHEBANG, fake_profile, manifest
 
 # Every verb: note the call, then act. `up` holds the fake target's state.
 COMMON = (

@@ -17,9 +17,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from fractions import Fraction
 from typing import Any
 
-from hopbound.instrument.adapters import Event
 from hopbound.instrument.clocks import ClockMap, ceil_float, identity
 from hopbound.instrument.comply import ContractError, judge, quantity_ns
+from hopbound.instrument.events import Event
 from hopbound.instrument.ledger import Stamp, stamp
 
 

@@ -26,7 +26,6 @@ from hopbound.instrument import ctf2jsonl
 from hopbound.instrument.adapters import (
     ARMED_AT_READ,
     CTF_MAGIC,
-    Event,
     Ros2ChainAdapter,
     arm_ros2_chain,
     arm_ros2_chain_explained,
@@ -34,6 +33,7 @@ from hopbound.instrument.adapters import (
     metadata_text,
     parse_stages,
 )
+from hopbound.instrument.events import Event
 
 CAMERA, DETECTOR, DECISION = 10, 11, 12
 STAGES: list[dict[str, str]] = [

@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from instrument_support import STUB, STUB_FILES, BundleSpec, build_bundle
 
 from hopbound.cli import main
-from hopbound.instrument.adapters import Event
+from hopbound.instrument.events import Event
 from hopbound.instrument.files import dump_json, load
-from instrument_support import STUB, STUB_FILES, BundleSpec, build_bundle
 
 
 def test_events_with_and_without_attrs_round_trip_validate_and_hash(tmp_path: Path) -> None:

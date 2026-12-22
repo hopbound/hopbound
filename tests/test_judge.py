@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from hopbound.instrument.adapters import Event
 from hopbound.instrument.clocks import ClockMap, identity, unaligned
 from hopbound.instrument.decode import Decoded
+from hopbound.instrument.events import Event
 from hopbound.method.judge import Action, Verdict, View, judge
 
 S = 1_000_000_000

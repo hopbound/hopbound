@@ -25,9 +25,9 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from hopbound.instrument.adapters import Event
 from hopbound.instrument.clocks import ClockError, ClockMap
 from hopbound.instrument.decode import Decoded
+from hopbound.instrument.events import Event
 
 SAMPLED, ORDER = "sampled", "order"
 UNKNOWN, ON = "unknown", "on"

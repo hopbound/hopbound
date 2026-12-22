@@ -9,13 +9,13 @@ from typing import Any
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from instrument_support import DATA, KNOWN
 
-from hopbound.instrument.adapters import Event
 from hopbound.instrument.clocks import fit, unaligned
 from hopbound.instrument.decode import read_pairs
+from hopbound.instrument.events import Event
 from hopbound.instrument.files import check, load
 from hopbound.instrument.ledger import build
-from instrument_support import DATA, KNOWN
 
 ROW = Path("ledger.jsonl")
 

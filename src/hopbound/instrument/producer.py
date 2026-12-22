@@ -21,8 +21,8 @@ from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from typing import Any
 
-from hopbound.instrument.adapters import Event
 from hopbound.instrument.decode import Decoded
+from hopbound.instrument.events import Event
 
 EDGE_FRAMES = 2  # one frame at each end of the interval
 

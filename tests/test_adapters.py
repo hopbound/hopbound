@@ -10,9 +10,10 @@ from typing import Any
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
-
-from hopbound.instrument.adapters import EdgesAdapter, Event, JsonlAdapter, arm_edges, arm_jsonl
 from instrument_support import DATA
+
+from hopbound.instrument.adapters import EdgesAdapter, JsonlAdapter, arm_edges, arm_jsonl
+from hopbound.instrument.events import Event
 
 STUB_CHAIN: dict[str, Any] = {
     "boundaries": [
