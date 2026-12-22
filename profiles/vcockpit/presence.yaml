@@ -41,7 +41,7 @@ checks:
       - { kind: display_shows, probe: p-display, region: turn-right, state: "off", after: { step: send, signal: turn_right, value: 0 }, within_s: 1.5 }
       - { kind: display_shows, probe: p-display, region: brake, state: "on", after: { step: send, signal: parking_brake, value: 1 }, within_s: 1.5 }
       - { kind: display_shows, probe: p-display, region: brake, state: "off", after: { step: send, signal: parking_brake, value: 0 }, within_s: 1.5 }
-      - { kind: no_match, probe: p-qnx-log, pattern: monitor-fault }
+      - { kind: no_match, probe: p-qnx-log, pattern: monitor-fault, alive: { pattern: monitor-quiet, every_s: 7.5 } }
   - id: A6c
     capability: "a silent ECU is noticed, and its return too"
     timeout_s: 1500
@@ -56,6 +56,8 @@ checks:
       - { kind: match_within, probe: p-qnx-log, pattern: stale, after: { step: silence }, within_s: 5 }
       # 31: all five signals valid again
       - { kind: match_within, probe: p-state, attrs: { signal: valid, value: 31 }, after: { step: return }, within_s: 5 }
+  # A7: it is not known that the red band reaches the host display at all. No region is calibrated for
+  # it, so its item fails as not judged; the other two show the fault being found.
   - id: A7a
     capability: "a gauge that stops is found and shown by a path independent of it"
     timeout_s: 1500

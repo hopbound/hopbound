@@ -49,6 +49,13 @@ class Played:
     fault: tuple[int, int, str] = (END, 0, "")  # when, mask, the monitor's line
     band: bool | None = True  # None: no region was calibrated for it
     notes: list[tuple[int, str, str]] = field(default_factory=list)  # when, log, line
+    monitor: tuple[int, int] = (0, END)  # the monitor runs between these
+    cover: tuple[int, int, str] = (
+        END,
+        END,
+        "",
+    )  # another window or a dark one, what a region reads
+    exchange_ms: int = 40  # how long one exchange with the guest's clock takes
 
     def value(self, signal: str, t: int) -> int:
         return next((v for at, s, v in reversed(self.steps) if s == signal and at <= t), 0)
@@ -108,6 +115,11 @@ class Played:
     def log(self, name: str) -> list[str]:
         at, mask, line = self.fault
         said = [*self.notes, (1, "qnx", "boot"), (1, "vecu", "vecu: start thread priority=5")]
+        for n, t in enumerate(range(4 * S, END, 5 * S), 1):
+            if self.monitor[0] <= t < self.monitor[1]:
+                counts = f"cycles {50 * n}, skipped 0, overruns 0, longest 24.1 ms"
+                faults = int(self.fault[1] != 0 and t > at)
+                said.append((t, "qnx", f"telltale-monitor: {counts}, faults {faults}"))
         if at < END:
             notice = f"vecu: cockpit fault notice mask=0x{mask:04x} monitor_seq=1 t=5"
             said += [(at + 300 * MS, "qnx", line), (at + 400 * MS, "vecu", notice)]
@@ -123,9 +135,12 @@ class Played:
         for t in range(0, END, 200 * MS):
             word = self.commanded(t - 50 * MS)
             regions = {name: "on" if word >> bit & 1 else "off" for name, bit in SHOWN.items()}
+            regions["qnx-zone"] = "on"
             if self.band is not None:
                 shown = self.band and t >= self.fault[0] + 500 * MS
                 regions["red-band"] = "on" if shown else "off"
+            if self.cover[0] <= t < self.cover[1]:
+                regions = dict.fromkeys(regions, self.cover[2])
             grab = {"t0": t, "t1": t + 60 * MS, "frame_sha256": "0" * 64, "regions": regions}
             lines.append(json.dumps(grab))
         return lines
@@ -137,8 +152,8 @@ class Played:
                 {
                     "phase": phase,
                     "t_ref_send": t,
-                    "t_other": t + GUEST + 20 * MS,
-                    "t_ref_recv": t + 40 * MS,
+                    "t_other": t + GUEST + self.exchange_ms * MS // 2,
+                    "t_ref_recv": t + self.exchange_ms * MS,
                 }
             )
             for phase, start in (("pre", -10 * S), ("post", END + S))
@@ -215,6 +230,61 @@ def test_signals_that_do_not(tmp_path: Path) -> None:
     noisy = Played(STEPS, notes=[(9 * S, "qnx", FAULTS["A7b"][2])])
     (reason,) = verdicts(noisy, "A3", [sent(STEPS)], tmp_path)
     assert "monitor-fault" in reason
+
+
+@pytest.mark.parametrize(
+    ("monitor", "missing"),
+    [
+        ((END, END), "no monitor-quiet in the window"),  # it never ran
+        ((0, 15 * S), "no monitor-quiet for 16.000 s, 7.5 s allowed"),  # it ended
+        ((10 * S, END), "no monitor-quiet for 14.000 s, 7.5 s allowed"),  # it came late
+    ],
+)
+def test_a_monitor_that_does_not_run_is_not_a_quiet_one(
+    tmp_path: Path, monitor: tuple[int, int], missing: str
+) -> None:
+    reasons = verdicts(Played(STEPS, monitor=monitor), "A3", [sent(STEPS)], tmp_path)
+    assert reasons == [f"p-qnx-log: not shown alive: {missing}"]
+
+
+def test_a_monitor_that_found_its_fault_before_the_window_is_not_quiet(tmp_path: Path) -> None:
+    """It stops checking at its first fault; only its count still tells."""
+    played = Played(STEPS)
+    played.fault = (-1, 0x20, FAULTS["A7b"][2])
+    bundle, _ = played.decoded(tmp_path)
+    decoded = decode(tmp_path, {**bundle, "window": {"start_ns": S, "end_ns": END}})
+    assert not any("monitor-fault" in e.attrs["match"] for e in decoded.by_probe["p-qnx-log"])
+    quiet = CHECKS["A3"]["expect"][-1]
+    assert judge(quiet, View((), decoded, END)).reason == (
+        "p-qnx-log: not shown alive: no monitor-quiet in the window"
+    )
+
+
+@pytest.mark.parametrize("reads", ["unknown", "off"])  # another window, or a dark one
+def test_a_covered_window_is_not_a_telltale_that_fails(tmp_path: Path, reads: str) -> None:
+    """Covered from the first grab, before the window opens: no region ever changes."""
+    bundle, _ = Played(STEPS, cover=(0, END, reads)).decoded(tmp_path)
+    decoded = decode(tmp_path, {**bundle, "window": {"start_ns": S, "end_ns": END}})
+    assert decoded.by_probe["p-display"] == ()
+    view = View((sent(STEPS),), decoded, END)
+    shown = [i for i in CHECKS["A3"]["expect"] if i["kind"] == "display_shows"]
+    reasons = [str(judge(item, view).reason) for item in shown]
+    assert len(reasons) == 6
+    assert all(r.startswith("display obscured or unreadable: region") for r in reasons)
+
+
+def test_a_display_that_goes_dark_does_not_show_a_telltale_going_off(tmp_path: Path) -> None:
+    off = next(t for t, signal, value in STEPS if (signal, value) == ("parking_brake", 0))
+    dark = Played(STEPS, cover=(off, END, "off"))
+    (reason,) = verdicts(dark, "A3", [sent(STEPS)], tmp_path)
+    assert reason.startswith("display obscured or unreadable: region brake not off within")
+
+
+def test_a_guest_clock_read_too_slowly_judges_nothing(tmp_path: Path) -> None:
+    """The steps are 1.5 s apart, and an exchange takes 5 s."""
+    slow = Played(STEPS, exchange_ms=5000)
+    (reason,) = verdicts(slow, "A2", [sent(STEPS)], tmp_path)
+    assert reason.startswith("clock qnx-mono: error 25") and reason.endswith(" ms too large")
 
 
 def ecu(silent: tuple[int, int]) -> list[Action]:

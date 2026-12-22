@@ -24,7 +24,7 @@ import vcockpit_tip as tip
 from hopbound.cli import main
 from hopbound.fixture.runner import Fixture
 from hopbound.instrument.files import check, load
-from hopbound.method.presence import script_of
+from hopbound.method.presence import check_names, script_of
 from hostclock import raw_ns, real_ns
 
 FILES = sorted(PROFILE.glob("*.yaml"))
@@ -74,14 +74,11 @@ def test_the_presence_checks_fit_the_fixture() -> None:
     scripts = [script_of(c, fixture, c["id"]) for c in checks]
     assert [s.repeat for s in scripts] == [3, 1, 1, 1, 1, 1]
     assert checks[1]["steps"] == checks[2]["steps"]  # judged on one run
-    patterns = {
-        p["id"]: set(p.get("args", {}).get("patterns", {}))
-        for p in declared("probes.yaml")["probes"]
-    }
     for one in checks:
-        for item in one["expect"]:
-            if "pattern" in item:
-                assert item["pattern"] in patterns[item["probe"]]
+        check_names(one, declared("probes.yaml"), declared("chain.yaml"), one["id"])
+    lit = next(p for p in declared("probes.yaml")["probes"] if p["id"] == "p-display")["args"]
+    regions = json.loads((PROFILE / "display-regions.json").read_text(encoding="utf-8"))["regions"]
+    assert lit["lit_region"] in regions
 
 
 def test_the_chain_is_declared_uncorrelated() -> None:
@@ -337,6 +334,13 @@ def test_a_start_that_fails_half_way_can_be_stopped(
     assert verb("stop")["state"] == {"running": False}
     assert not host.up
     assert tip.left_over(context(host)) == []
+
+
+def test_a_file_an_earlier_run_left_is_not_taken_for_a_collector_s(host: Host, verb: Verb) -> None:
+    for name in tip.PROBE_FILES:
+        (host.run_dir / name).write_text("a header of the run before\n")
+    host.mute = "display"
+    assert "collector display did not start" in verb("start")["error"]
 
 
 def test_stop_goes_on_after_a_failure_and_reports_it(host: Host, verb: Verb) -> None:

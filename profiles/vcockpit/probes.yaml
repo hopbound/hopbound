@@ -101,6 +101,8 @@ probes:
       timing: upper-bound
       patterns:
         monitor-fault: "telltale-monitor: FAULT "
+        # written every 5 s; after a fault the count is 1
+        monitor-quiet: "telltale-monitor: cycles [0-9]+, .*, faults 0$"
         gauge-not-updating: "telltale-monitor: FAULT gauge not updating seq="
         wrong-telltale: "telltale-monitor: FAULT (?P<telltale>[a-z_-]+) commanded=(?P<commanded>on|off) displayed=(?P<displayed>[a-z]+)"
         stale: "vehicle-receiver: stale mask=(?P<mask>0x[0-9a-f]+)"
@@ -125,6 +127,7 @@ probes:
     finalized_by: stop
     args:
       file: display.jsonl
+      lit_region: qnx-zone  # the guest's picture: not on when the window is covered or dark
       clock_source: CLOCK_MONOTONIC_RAW
       timing: sampled
   # exchanges with the guest's clock, asked of the fixture (`pair qnx-mono`) around each window

@@ -13,7 +13,8 @@ Hopbound's (``VCOCKPIT_RUN_DIR``).
 once per boot; it is never created here), starts the cockpit with a window of ``SIZE``, then the
 collectors, each a process of its own recorded by pid and start time. ``stop`` ends the collectors
 first, while the guest still answers, then the cockpit, and fails when anything it started is left.
-Processes are only ever signalled by a recorded pid.
+On the host a process is only ever signalled by a recorded pid. In the guest ``slay`` signals by
+name, so a program of that name which somebody else started there gets the signal too.
 
 Causes: ``vecu stop`` stops the ECU, ``revert`` starts it again and waits for its frames. ``gauge
 stop`` pauses the gauge and ``gauge wrong-telltale`` makes the fault-injection build draw the brake
