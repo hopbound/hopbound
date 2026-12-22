@@ -4,7 +4,7 @@
 ``guest-commands.json`` lists.
 
 The key's path comes from ``VCOCKPIT_QNX_KEY``; nothing here opens the key, and no message names its
-path. ``slay`` exits with the number of processes it signalled, so 1 is success.
+path. A status of 1 from ``slay`` is no error: it is a count, and one process got the signal.
 """
 
 from __future__ import annotations
